@@ -5,6 +5,7 @@ package js
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -90,7 +91,7 @@ func (b *binder) defineText(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "data",
 		func() goja.Value { return b.vm.ToValue(n.Text) },
 		func(v goja.Value) { n.Text = v.String() })
-	b.accessor(o, "parentNode", func() goja.Value { return b.wrap(n.Parent) }, nil)
+	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
 	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
 	b.accessor(o, "nextSibling", func() goja.Value { return b.wrap(nextSibling(n)) }, nil)
 	b.accessor(o, "previousSibling", func() goja.Value { return b.wrap(prevSibling(n)) }, nil)
@@ -125,7 +126,7 @@ func (b *binder) defineComment(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "nodeValue",
 		func() goja.Value { return b.vm.ToValue(n.Text) },
 		func(v goja.Value) { n.Text = v.String() })
-	b.accessor(o, "parentNode", func() goja.Value { return b.wrap(n.Parent) }, nil)
+	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
 	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
 	b.accessor(o, "nextSibling", func() goja.Value { return b.wrap(nextSibling(n)) }, nil)
 	b.accessor(o, "previousSibling", func() goja.Value { return b.wrap(prevSibling(n)) }, nil)
@@ -179,14 +180,14 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 
 	b.accessor(o, "textContent",
 		func() goja.Value { return b.vm.ToValue(dom.TextContent(n)) },
-		func(v goja.Value) { dom.SetTextContent(n, v.String()) })
+		func(v goja.Value) { b.setTextContent(n, v.String()) })
 	b.accessor(o, "innerText",
 		func() goja.Value { return b.vm.ToValue(dom.TextContent(n)) },
-		func(v goja.Value) { dom.SetTextContent(n, v.String()) })
+		func(v goja.Value) { b.setTextContent(n, v.String()) })
 	b.accessor(o, "innerHTML",
 		func() goja.Value { return b.vm.ToValue(dom.InnerHTML(n)) },
 		func(v goja.Value) {
-			if err := dom.SetInnerHTML(n, v.String()); err != nil {
+			if err := b.setInnerHTML(n, v.String()); err != nil {
 				b.logf("innerHTML: %v", err)
 			}
 		})
@@ -227,6 +228,12 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		b.defineCanvas(o, n)
 	}
 
+	// sheet: the CSSStyleSheet a script puts rules in through, over the
+	// element's own text (see stylesheet.go).
+	if n.Tag == "style" {
+		b.accessor(o, "sheet", func() goja.Value { return b.styleSheetFor(n) }, nil)
+	}
+
 	if n.Tag == "iframe" {
 		b.defineIframe(o, n)
 	}
@@ -264,7 +271,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "children", func() goja.Value { return b.wrapList(elementChildren(n)) }, nil)
 	b.accessor(o, "childNodes", func() goja.Value { return b.wrapList(n.Children) }, nil)
 	b.accessor(o, "childElementCount", func() goja.Value { return b.vm.ToValue(len(elementChildren(n))) }, nil)
-	b.accessor(o, "parentNode", func() goja.Value { return b.wrap(n.Parent) }, nil)
+	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
 	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
 	b.accessor(o, "firstChild", func() goja.Value { return b.wrap(firstChild(n)) }, nil)
 	b.accessor(o, "lastChild", func() goja.Value { return b.wrap(lastChild(n)) }, nil)
@@ -310,6 +317,10 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		func() goja.Value { v, _ := n.Attribute("type"); return b.vm.ToValue(v) },
 		func(v goja.Value) { b.setAttr(n, "type", v.String()) })
 
+	// attributes: the element's attributes as a list of objects with a name
+	// and a value, in the order they were given, that also answers by name.
+	// It is the list as it is when asked for, not a live one.
+	b.accessor(o, "attributes", func() goja.Value { return b.attributeList(o, n) }, nil)
 	o.Set("getAttribute", func(call goja.FunctionCall) goja.Value {
 		if v, ok := n.Attribute(strings.ToLower(call.Argument(0).String())); ok {
 			return b.vm.ToValue(v)
@@ -352,14 +363,14 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 
 	o.Set("appendChild", func(call goja.FunctionCall) goja.Value {
 		child := b.node(call.Argument(0))
-		dom.AppendChild(n, child)
+		b.appendChild(n, child)
 		b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		return b.wrap(child)
 	})
 	o.Set("append", func(call goja.FunctionCall) goja.Value {
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.AppendChild(n, child)
+			b.appendChild(n, child)
 			b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		}
 		return goja.Undefined()
@@ -368,35 +379,39 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		ref := firstChild(n)
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.InsertBefore(n, child, ref)
+			b.insertBefore(n, child, ref)
 			b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		}
 		return goja.Undefined()
 	})
 	o.Set("removeChild", func(call goja.FunctionCall) goja.Value {
 		child := b.node(call.Argument(0))
-		dom.RemoveChild(n, child)
+		b.removeChild(n, child)
 		b.recordChildListMutation(n, nil, []*dom.Node{child})
 		return b.wrap(child)
 	})
 	o.Set("replaceChild", func(call goja.FunctionCall) goja.Value {
 		neu, old := b.node(call.Argument(0)), b.node(call.Argument(1))
-		dom.InsertBefore(n, neu, old)
-		dom.RemoveChild(n, old)
+		b.insertBefore(n, neu, old)
+		b.removeChild(n, old)
 		b.recordChildListMutation(n, []*dom.Node{neu}, []*dom.Node{old})
 		return b.wrap(old)
 	})
 	o.Set("insertBefore", func(call goja.FunctionCall) goja.Value {
 		neu, ref := b.node(call.Argument(0)), b.node(call.Argument(1))
-		dom.InsertBefore(n, neu, ref)
+		b.insertBefore(n, neu, ref)
 		b.recordChildListMutation(n, []*dom.Node{neu}, nil)
 		return b.wrap(neu)
 	})
 	o.Set("remove", func(goja.FunctionCall) goja.Value {
 		if n.Parent != nil {
 			parent := n.Parent
-			dom.RemoveChild(parent, n)
+			b.removeChild(parent, n)
 			b.recordChildListMutation(parent, nil, []*dom.Node{n})
+		} else if sr := shadowRootOf(n); sr != nil {
+			c := b.changing(n)
+			sr.RemoveChild(n)
+			b.changed(c)
 		}
 		return goja.Undefined()
 	})
@@ -418,7 +433,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		parent := n.Parent
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.InsertBefore(parent, child, n)
+			b.insertBefore(parent, child, n)
 			b.recordChildListMutation(parent, []*dom.Node{child}, nil)
 		}
 		return goja.Undefined()
@@ -431,7 +446,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		ref := nextSibling(n)
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.InsertBefore(parent, child, ref)
+			b.insertBefore(parent, child, ref)
 			b.recordChildListMutation(parent, []*dom.Node{child}, nil)
 		}
 		return goja.Undefined()
@@ -443,20 +458,20 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		parent := n.Parent
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.InsertBefore(parent, child, n)
+			b.insertBefore(parent, child, n)
 			b.recordChildListMutation(parent, []*dom.Node{child}, nil)
 		}
-		dom.RemoveChild(parent, n)
+		b.removeChild(parent, n)
 		b.recordChildListMutation(parent, nil, []*dom.Node{n})
 		return goja.Undefined()
 	})
 	o.Set("replaceChildren", func(call goja.FunctionCall) goja.Value {
 		old := append([]*dom.Node(nil), n.Children...)
-		dom.SetTextContent(n, "")
+		b.setTextContent(n, "")
 		var added []*dom.Node
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
-			dom.AppendChild(n, child)
+			b.appendChild(n, child)
 			added = append(added, child)
 		}
 		b.recordChildListMutation(n, added, old)
@@ -464,7 +479,14 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	})
 	o.Set("cloneNode", func(call goja.FunctionCall) goja.Value {
 		deep := call.Argument(0).ToBoolean()
-		return b.wrap(cloneNode(n, deep))
+		c := cloneNode(n, deep)
+		// The copy of a custom element is one too, unless what is copied is
+		// the content of a <template> or another fragment, which is only
+		// markup until it is put in the document.
+		if top := getRootNode(n, false); top == nil || top.Tag != "#fragment" {
+			b.upgradeTree(c)
+		}
+		return b.wrap(c)
 	})
 	o.Set("contains", func(call goja.FunctionCall) goja.Value {
 		return b.vm.ToValue(contains(n, b.node(call.Argument(0))))
@@ -922,7 +944,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "tabIndex",
 		func() goja.Value { return b.vm.ToValue(tabIndexValue(n)) },
 		func(v goja.Value) { b.setAttr(n, "tabindex", strconv.Itoa(int(v.ToInteger()))) })
-	b.accessor(o, "isConnected", func() goja.Value { return b.vm.ToValue(rooted(n, b.root)) }, nil)
+	b.accessor(o, "isConnected", func() goja.Value { return b.vm.ToValue(b.isConnected(n)) }, nil)
 }
 
 // tabIndexDefaultFocusable lists the HTML tags the tabIndex getter's own
@@ -1032,6 +1054,7 @@ func (b *binder) setAttr(n *dom.Node, name, val string) {
 	oldVal, had := n.Attribute(name)
 	n.SetAttr(name, val)
 	b.recordAttributeMutation(n, name, oldVal, had)
+	b.attributeChanged(n, name, oldVal, had)
 }
 
 func (b *binder) removeAttr(n *dom.Node, name string) {
@@ -1041,7 +1064,61 @@ func (b *binder) removeAttr(n *dom.Node, name string) {
 	}
 	if had {
 		b.recordAttributeMutation(n, name, oldVal, had)
+		b.attributeChanged(n, name, oldVal, had)
 	}
+}
+
+// attributeList builds the value of element.attributes for n, whose object
+// is owner.
+func (b *binder) attributeList(owner *goja.Object, n *dom.Node) goja.Value {
+	names := n.AttrNames()
+	items := make([]interface{}, len(names))
+	byName := map[string]*goja.Object{}
+	for i, name := range names {
+		a := b.vm.NewObject()
+		if p := b.protos["Attr"]; p != nil {
+			_ = a.SetPrototype(p)
+		}
+		a.Set("name", name)
+		a.Set("localName", name)
+		a.Set("nodeName", name)
+		a.Set("nodeType", 2)
+		a.Set("namespaceURI", goja.Null())
+		a.Set("prefix", goja.Null())
+		a.Set("specified", true)
+		a.Set("ownerElement", owner)
+		value := func() goja.Value { v, _ := n.Attribute(name); return b.vm.ToValue(v) }
+		set := func(v goja.Value) { b.setAttr(n, name, v.String()) }
+		b.accessor(a, "value", value, set)
+		b.accessor(a, "nodeValue", value, set)
+		b.accessor(a, "textContent", value, set)
+		items[i] = a
+		byName[name] = a
+	}
+	// The list is an array, for its indices, its length and its iterator,
+	// with what a NamedNodeMap has besides, which a loop over it skips.
+	list := b.vm.NewArray(items...)
+	hidden := func(name string, v interface{}) {
+		_ = list.DefineDataProperty(name, b.vm.ToValue(v), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	}
+	hidden("getNamedItem", func(call goja.FunctionCall) goja.Value {
+		if a := byName[strings.ToLower(call.Argument(0).String())]; a != nil {
+			return a
+		}
+		return goja.Null()
+	})
+	hidden("item", func(call goja.FunctionCall) goja.Value {
+		if i := int(call.Argument(0).ToInteger()); i >= 0 && i < len(items) {
+			return b.vm.ToValue(items[i])
+		}
+		return goja.Null()
+	})
+	for name, a := range byName {
+		if list.Get(name) == nil {
+			hidden(name, a)
+		}
+	}
+	return list
 }
 
 // newRange builds a best-effort Range object: the structural methods are wired
@@ -1355,16 +1432,16 @@ func (b *binder) insertAdjacent(n *dom.Node, position string, node *dom.Node) *d
 		if n.Parent == nil {
 			return nil
 		}
-		dom.InsertBefore(n.Parent, node, n)
+		b.insertBefore(n.Parent, node, n)
 	case "afterbegin":
-		dom.InsertBefore(n, node, firstChild(n))
+		b.insertBefore(n, node, firstChild(n))
 	case "beforeend":
-		dom.AppendChild(n, node)
+		b.appendChild(n, node)
 	case "afterend":
 		if n.Parent == nil {
 			return nil
 		}
-		dom.InsertBefore(n.Parent, node, nextSibling(n))
+		b.insertBefore(n.Parent, node, nextSibling(n))
 	default:
 		return nil
 	}
@@ -1381,24 +1458,24 @@ func (b *binder) insertAdjacentHTML(n *dom.Node, position, htmlSrc string) {
 	switch position {
 	case "beforeend":
 		for _, c := range nodes {
-			dom.AppendChild(n, c)
+			b.appendChild(n, c)
 		}
 	case "afterbegin":
 		ref := firstChild(n)
 		for _, c := range nodes {
-			dom.InsertBefore(n, c, ref)
+			b.insertBefore(n, c, ref)
 		}
 	case "beforebegin":
 		if n.Parent != nil {
 			for _, c := range nodes {
-				dom.InsertBefore(n.Parent, c, n)
+				b.insertBefore(n.Parent, c, n)
 			}
 		}
 	case "afterend":
 		if n.Parent != nil {
 			ref := nextSibling(n)
 			for _, c := range nodes {
-				dom.InsertBefore(n.Parent, c, ref)
+				b.insertBefore(n.Parent, c, ref)
 			}
 		}
 	}
@@ -1410,6 +1487,23 @@ func (b *binder) installDocument() *goja.Object {
 	b.cache[b.root] = d // so document === node lookups resolve
 
 	b.accessor(d, "nodeType", func() goja.Value { return b.vm.ToValue(9) }, nil)
+	b.accessor(d, "nodeName", func() goja.Value { return b.vm.ToValue("#document") }, nil)
+	// The document as the parent of its nodes: what a script walks the tree
+	// from the top with. GitHub's reads document.firstElementChild for the
+	// root element.
+	b.accessor(d, "childNodes", func() goja.Value { return b.wrapList(b.root.Children) }, nil)
+	b.accessor(d, "children", func() goja.Value { return b.wrapList(elementChildren(b.root)) }, nil)
+	b.accessor(d, "childElementCount", func() goja.Value { return b.vm.ToValue(len(elementChildren(b.root))) }, nil)
+	b.accessor(d, "firstChild", func() goja.Value { return b.wrap(firstChild(b.root)) }, nil)
+	b.accessor(d, "lastChild", func() goja.Value { return b.wrap(lastChild(b.root)) }, nil)
+	b.accessor(d, "firstElementChild", func() goja.Value { return b.wrap(firstElementChild(b.root)) }, nil)
+	b.accessor(d, "lastElementChild", func() goja.Value { return b.wrap(lastElementChild(b.root)) }, nil)
+	b.accessor(d, "parentNode", func() goja.Value { return goja.Null() }, nil)
+	b.accessor(d, "parentElement", func() goja.Value { return goja.Null() }, nil)
+	b.accessor(d, "ownerDocument", func() goja.Value { return goja.Null() }, nil)
+	b.accessor(d, "isConnected", func() goja.Value { return b.vm.ToValue(true) }, nil)
+	d.Set("getRootNode", func(goja.FunctionCall) goja.Value { return d })
+	d.Set("hasChildNodes", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(len(b.root.Children) > 0) })
 	b.accessor(d, "documentElement", func() goja.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
 	b.accessor(d, "body", func() goja.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
 	b.accessor(d, "head", func() goja.Value { return b.wrap(dom.Find(b.root, "head")) }, nil)
@@ -1435,6 +1529,20 @@ func (b *binder) installDocument() *goja.Object {
 	// updates b.opt.PageURL) sees a consistent document.URL afterwards too.
 	b.accessor(d, "URL", func() goja.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
 	b.accessor(d, "documentURI", func() goja.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
+	// domain is the host of the document's URL, without the port. A script
+	// reads it to scope the cookies it sets: GitHub's bundle throws "Unable
+	// to get document domain" when it is not there, which ended every one
+	// of the page's module scripts.
+	b.accessor(d, "domain", func() goja.Value {
+		if u, err := url.Parse(b.opt.PageURL); err == nil {
+			return b.vm.ToValue(u.Hostname())
+		}
+		return b.vm.ToValue("")
+	}, nil)
+	// defaultView is the document's window. React Router asks the document
+	// for it to get at history, so every page routed by it stopped at an
+	// error boundary without it.
+	b.accessor(d, "defaultView", func() goja.Value { return b.vm.GlobalObject() }, nil)
 	b.accessor(d, "hidden", func() goja.Value { return b.vm.ToValue(false) }, nil)
 	// document.referrer did not exist at all — confirmed live (round 200)
 	// via Fathom Analytics' own widely-served script.js, whose
@@ -1476,11 +1584,17 @@ func (b *binder) installDocument() *goja.Object {
 	d.Set("getElementsByName", func(call goja.FunctionCall) goja.Value {
 		return b.wrapList(byName(b.root, call.Argument(0).String()))
 	})
+	// An element of a defined custom element's name is constructed as it is
+	// made (see customelements.go).
 	d.Set("createElement", func(call goja.FunctionCall) goja.Value {
-		return b.wrap(dom.NewElement(call.Argument(0).String()))
+		n := dom.NewElement(call.Argument(0).String())
+		b.upgradeByName(n)
+		return b.wrap(n)
 	})
 	d.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
-		return b.wrap(dom.NewElement(call.Argument(1).String()))
+		n := dom.NewElement(call.Argument(1).String())
+		b.upgradeByName(n)
+		return b.wrap(n)
 	})
 	d.Set("createTextNode", func(call goja.FunctionCall) goja.Value {
 		return b.wrap(dom.NewText(call.Argument(0).String()))
@@ -1523,7 +1637,9 @@ func (b *binder) installDocument() *goja.Object {
 		return b.newTreeWalker(root, whatToShow)
 	})
 	d.Set("importNode", func(call goja.FunctionCall) goja.Value {
-		return b.wrap(cloneNode(b.node(call.Argument(0)), call.Argument(1).ToBoolean()))
+		c := cloneNode(b.node(call.Argument(0)), call.Argument(1).ToBoolean())
+		b.upgradeTree(c)
+		return b.wrap(c)
 	})
 	d.Set("adoptNode", func(call goja.FunctionCall) goja.Value { return call.Argument(0) })
 	d.Set("contains", func(call goja.FunctionCall) goja.Value {
@@ -1544,6 +1660,26 @@ func (b *binder) installDocument() *goja.Object {
 	// not in a worker" for every non-worker chunk load, since the base path
 	// it derives this way came back empty.
 	b.accessor(d, "currentScript", func() goja.Value { return b.wrap(b.currentScript) }, nil)
+	// styleSheets: the sheets of the document's <style> elements, in tree
+	// order. A sheet a <link> brought is not among them: its text is not in
+	// the document for a rule to be written to.
+	b.accessor(d, "styleSheets", func() goja.Value {
+		var sheets []interface{}
+		for _, n := range byTag(b.root, "style") {
+			sheets = append(sheets, b.styleSheetFor(n))
+		}
+		return b.vm.NewArray(sheets...)
+	}, nil)
+	// adoptedStyleSheets keeps the sheets it is given, and that is all: a
+	// constructed sheet styles nothing here (see stylesheet.go).
+	b.accessor(d, "adoptedStyleSheets",
+		func() goja.Value {
+			if b.adoptedSheets == nil {
+				b.adoptedSheets = b.vm.NewArray()
+			}
+			return b.adoptedSheets
+		},
+		func(v goja.Value) { b.adoptedSheets = v })
 	b.accessor(d, "activeElement", func() goja.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
 	b.accessor(d, "scrollingElement", func() goja.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
 	if p := b.protos["Document"]; p != nil {
@@ -1802,8 +1938,6 @@ func contains(root, target *dom.Node) bool {
 	}
 	return false
 }
-
-func rooted(n, root *dom.Node) bool { return contains(root, n) }
 
 // Node.compareDocumentPosition's own bitmask constants (DOM Standard §4.4).
 const (

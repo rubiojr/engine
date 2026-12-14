@@ -5,6 +5,8 @@ package js
 
 import (
 	"encoding/base64"
+	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -18,6 +20,9 @@ import (
 // install wires the whole DOM/BOM surface onto the goja global scope.
 func (b *binder) install() {
 	g := b.vm.GlobalObject()
+	// Date reads the page's clock, as performance.now() does.
+	b.vm.SetTimeSource(b.now)
+	b.trackRejections()
 	// Build the DOM/BOM interface constructor hierarchy first, so installDocument
 	// and every wrap() can stamp nodes with the right interface prototype.
 	b.installInterfaces(g)
@@ -152,6 +157,11 @@ func (b *binder) installTimers(g *goja.Object) {
 			// bounded render's existing behaviour is exactly unchanged.
 			if b.opt.RealTimeTimers {
 				job.readyAt = time.Now().Add(time.Duration(delay) * time.Millisecond)
+			} else if !repeat && delay > 0 {
+				// It runs before its time, and the clock goes with it: see
+				// binder.clockAhead. An interval is paced by the real
+				// clock, so needs none of it.
+				job.due = b.now().Add(time.Duration(min(delay, math.MaxInt32)) * time.Millisecond)
 			}
 			b.jobs = append(b.jobs, job)
 		}
@@ -234,6 +244,7 @@ func (b *binder) installStubs(g *goja.Object) {
 	// MessageChannel port's postMessage is unaffected — see wirePort in
 	// net.go, which already delivers for real.)
 	g.Set("postMessage", noop)
+	g.Set("reportError", b.reportError)
 	g.Set("alert", noop)
 	g.Set("confirm", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
 	g.Set("prompt", func(goja.FunctionCall) goja.Value { return goja.Null() })
@@ -255,70 +266,58 @@ func (b *binder) installStubs(g *goja.Object) {
 	g.Set("WebAssembly", b.newWebAssembly())
 }
 
-// newCustomElementRegistry builds window.customElements (a CustomElementRegistry
-// singleton, not a constructor — unlike the Observer classes above, script
-// never does `new customElements`, it reads the global directly).
+// reportError is the global of that name (HTML Standard, "report an
+// exception"): a script hands over an exception it caught, to be reported as
+// an uncaught one would be. It fires a cancelable "error" event on the
+// window, with the exception as its error, and logs the exception unless a
+// listener cancelled the event.
 //
-// define() now does real work (round 183, engine#319): it records the
-// constructor and upgrades every element ALREADY in the document matching
-// the tag name — confirmed live on developer.apple.com, whose vendor bundle
-// defines a declarative-shadow-DOM-polyfill custom element (attachShadow +
-// clone a <template> into it, inside the constructor) AFTER the matching
-// elements are already parsed into the static HTML. What this does NOT
-// implement, because no confirmed trigger needs it: a tag defined BEFORE any
-// matching element is parsed, a later document.createElement(name) or a node
-// inserted after define() (neither is upgraded), observedAttributes/
-// attributeChangedCallback, connectedCallback/disconnectedCallback, and
-// reentrant upgrades (a constructor that itself calls customElements.define)
-// — the HTML spec's own construction-stack/reaction-queue machinery, a
-// materially larger feature than this one round's confirmed need. get() and
-// whenDefined() reflect what define() actually recorded; upgrade() stays a
-// no-op (the one thing it would do here — re-run an already-run upgrade — is
-// not useful without a reason to repeat it).
-//
-// The ORIGINAL reason this global exists at all, kept for context:
-// confirmed live on caniuse.com, whose bundle merely REFERENCES
-// `customElements` (not even necessarily calling a method) early in a large
-// bundled script — with the global entirely absent, that one reference threw
-// an uncaught ReferenceError and aborted the ENTIRE script, silently losing
-// everything after it in the same file, including an unrelated
-// `document.documentElement.classList.remove("no-js")` call whose failure
-// then cascaded into several nav links and controls staying CSS-hidden
-// (`.no-js .site-nav-item--news{display:none}` and siblings) that have
-// nothing to do with custom elements at all.
-func (b *binder) newCustomElementRegistry() *goja.Object {
-	o := b.vm.NewObject()
-	o.Set("define", func(call goja.FunctionCall) goja.Value {
-		name := call.Argument(0).String()
-		ctor := call.Argument(1)
-		if b.customElements == nil {
-			b.customElements = map[string]goja.Value{}
+// A bundle that isolates its own parts with try/catch reports what it caught
+// this way, so without the global the report itself threw a ReferenceError
+// that nothing caught: GitHub's custom element definitions all go through
+// one such wrapper, and its absence ended every one of the page's module
+// scripts at their first definition.
+func (b *binder) reportError(call goja.FunctionCall) goja.Value {
+	thrown := call.Argument(0)
+	ev := b.newEvent("error")
+	ev.Set("cancelable", true)
+	ev.Set("error", thrown)
+	ev.Set("message", describeThrown(thrown))
+	ev.Set("filename", "")
+	ev.Set("lineno", 0)
+	ev.Set("colno", 0)
+	b.dispatch(b.windowNode, "error", ev)
+	if prevented := ev.Get("defaultPrevented"); prevented == nil || !prevented.ToBoolean() {
+		b.logf("reported error: %s", describeThrown(thrown))
+	}
+	return goja.Undefined()
+}
+
+// describeThrown is a thrown value as a log line has it: an Error's stack,
+// which names the error and where it was thrown, and any other value as a
+// string.
+func describeThrown(v goja.Value) string {
+	if v == nil {
+		return "undefined"
+	}
+	if o, ok := v.(*goja.Object); ok {
+		if stack := o.Get("stack"); stack != nil && !goja.IsUndefined(stack) && !goja.IsNull(stack) {
+			if s := strings.TrimSpace(stack.String()); s != "" {
+				return s
+			}
 		}
-		b.customElements[name] = ctor
-		b.upgradeExisting(name, ctor)
-		return goja.Undefined()
-	})
-	o.Set("get", func(call goja.FunctionCall) goja.Value {
-		if ctor, ok := b.customElements[call.Argument(0).String()]; ok {
-			return ctor
-		}
-		return goja.Undefined()
-	})
-	o.Set("upgrade", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("whenDefined", func(call goja.FunctionCall) goja.Value {
-		if _, ok := b.customElements[call.Argument(0).String()]; ok {
-			return b.resolved(goja.Undefined())
-		}
-		// Real spec: a Promise that resolves once define() is eventually
-		// called. This engine's scripts all run to completion before any
-		// later define() could occur, so "not yet defined" here means
-		// "never will be" — resolving immediately anyway (rather than a
-		// permanently-pending promise) matches every other stub's own
-		// "present-but-inert" philosophy, favouring a script that `await`s
-		// this over one that hangs forever.
-		return b.resolved(goja.Undefined())
-	})
-	return o
+	}
+	return v.String()
+}
+
+// describeError is an error as a log line wants it: for an exception a
+// script threw, with where it was thrown.
+func describeError(err error) string {
+	var ex *goja.Exception
+	if errors.As(err, &ex) {
+		return strings.TrimSpace(ex.String())
+	}
+	return err.Error()
 }
 
 // installClasslessStorageAPIs wires atob/btoa and structuredClone.
@@ -512,7 +511,7 @@ func (b *binder) newScreen() goja.Value {
 func (b *binder) newPerformance() goja.Value {
 	o := b.vm.NewObject()
 	o.Set("now", func(goja.FunctionCall) goja.Value {
-		return b.vm.ToValue(float64(time.Since(b.timeOrigin)) / float64(time.Millisecond))
+		return b.vm.ToValue(float64(b.now().Sub(b.timeOrigin)) / float64(time.Millisecond))
 	})
 	// timeOrigin is itself a DOMHighResTimeStamp: milliseconds since the
 	// Unix epoch, per spec — not the zero stub this used to be either.

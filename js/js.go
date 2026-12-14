@@ -181,6 +181,9 @@ type timerJob struct {
 	// looks at it", unchanged from this package's existing, documented
 	// "not a real clock" behaviour for every job's own FIRST firing.
 	readyAt time.Time
+	// due is the time, by the page's clock, a setTimeout job asked to run
+	// at: zero for any other job. See binder.clockAhead.
+	due time.Time
 	// skipped counts the sweeps this job was due but NOT chosen — see
 	// drainTimers' own doc comment for why raw delay alone can starve an
 	// older job forever, and why ageing by sweep count rather than
@@ -241,9 +244,29 @@ type binder struct {
 	// that always returned 0, so time.Since/timers inside the guest would
 	// never see elapsed time pass at all.
 	timeOrigin time.Time
-	cookie     string
-	storage    map[string]*storageArea
-	reqCount   int // JS-initiated HTTP requests this render (bounded by maxRequests)
+	// clockAhead is how far the page's clock (Date, performance.now()) runs
+	// ahead of the real one. A timeout does not wait here: it runs as soon
+	// as the queue gets to it. A callback that then asks the clock whether
+	// its time has come would be told it has not, and one that re-arms
+	// itself until it has would do so until the cap on timer jobs, taking
+	// every other timer of the page with it. That is what a debounce does
+	// (lodash's among them), and what GitHub's page does before it
+	// hydrates. So a timeout that runs early brings the clock with it: the
+	// clock is put forward to the time the timeout asked for, see catchUp,
+	// and never further than maxClockAhead in all.
+	clockAhead time.Duration
+	// depth counts the calls into script the engine has in progress, one
+	// inside another: a task ends when it is back at zero. unhandled has the
+	// promises rejected with no handler since the last task ended, which
+	// endTask reports; reporting is set while it does, and rejectionsLogged
+	// counts the lines it has logged. See rejections.go.
+	depth            int
+	unhandled        []*goja.Promise
+	reporting        bool
+	rejectionsLogged int
+	cookie           string
+	storage          map[string]*storageArea
+	reqCount         int // JS-initiated HTTP requests this render (bounded by maxRequests)
 
 	// metrics is the real geometry/used-value source read back by
 	// getBoundingClientRect / offset* / getComputedStyle. Nil = report zeros /
@@ -304,18 +327,26 @@ type binder struct {
 	mediaTime   map[*dom.Node]float64
 	mediaPaused map[*dom.Node]bool
 
-	// customElements holds every live customElements.define(name, ctor) —
-	// see newCustomElementRegistry (window.go) and upgradeExisting
-	// (customelements.go).
-	customElements map[string]goja.Value
-	// pendingUpgrade is set for the duration of upgradeElement's call into a
-	// custom element constructor: the real element's own wrapper, which
-	// newInterfaceCtor's structural-interface branch returns in place of the
-	// fresh object goja's own [[Construct]] would otherwise allocate for
-	// call.This, so `super()` ends up mutating the REAL element. Nil the rest
-	// of the time (ordinary `new SomeClass extends HTMLElement` outside an
-	// upgrade is unaffected).
-	pendingUpgrade *goja.Object
+	// customElements is the registry: the definitions customElements.define()
+	// recorded, by name. ceCustom has the elements that are instances of a
+	// definition's class, ceFailed those whose constructor threw, ceStack the
+	// elements being upgraded right now, ceWaiters the promises whenDefined()
+	// gave out for names not defined yet, and ceUnshadow the helper adoptClass
+	// runs. See customelements.go.
+	customElements map[string]*customElementDef
+	ceCustom       map[*dom.Node]*customElementDef
+	ceFailed       map[*dom.Node]bool
+	ceStack        []ceConstruction
+	ceWaiters      map[string]*ceWaiter
+	ceUnshadow     goja.Callable
+	// pendingLinks has the <link> elements a script inserted and has not
+	// been told the load of yet: see fireLinkLoads.
+	pendingLinks []*dom.Node
+	// sheetCache has the CSSStyleSheet object of each <style> element that
+	// was asked for its sheet, and adoptedSheets what the document's
+	// adoptedStyleSheets was last set to (see stylesheet.go).
+	sheetCache    map[*dom.Node]*goja.Object
+	adoptedSheets goja.Value
 	// shadowCache caches each ShadowRoot's own JS wrapper by pointer, the
 	// same identity-preserving role b.cache plays for *dom.Node (el.shadowRoot
 	// read twice, or compared against attachShadow()'s own return value, must
@@ -562,6 +593,66 @@ func (b *binder) runScripts(res *Result) {
 			res.ScriptsFailed++
 		}
 	}
+	b.fireLinkLoads()
+}
+
+// fireLinkLoads fires "load" on each link a script has put in the document
+// since the last call that fetches something a script may wait for: a
+// stylesheet, or a preload. It reports whether there was one.
+//
+// A script that adds a stylesheet waits for it: a bundler's loader of a
+// chunk's CSS makes the <link>, sets its onload and onerror, arms a timeout
+// and holds the chunk back until one of the three is called. With no event,
+// the timeout was the one called, the loader gave up after its retries, and
+// what needed the chunk was never shown: on GitHub, every part of the page
+// that is loaded on demand and has styles of its own. That is also why the
+// events are fired before the next timer runs, and not once the timers are
+// done: a timeout does not wait here, and would get there first.
+//
+// The sheet itself is fetched by whoever lays the document out, not here, so
+// the event says "load" whether or not the sheet can be had.
+func (b *binder) fireLinkLoads() bool {
+	if len(b.pendingLinks) == 0 {
+		return false
+	}
+	pending := b.pendingLinks
+	b.pendingLinks = nil
+	fired := false
+	for _, n := range pending {
+		if b.expired() {
+			break
+		}
+		if href, ok := n.Attribute("href"); !ok || href == "" || !b.isConnected(n) {
+			continue
+		}
+		rel, _ := n.Attribute("rel")
+		for _, kind := range strings.Fields(strings.ToLower(rel)) {
+			if kind == "stylesheet" || kind == "preload" || kind == "modulepreload" {
+				fired = true
+				b.dispatch(n, "load", b.newEvent("load"))
+				break
+			}
+		}
+	}
+	return fired
+}
+
+// noteInsertedLink remembers n for fireLinkLoads if it is a <link>, or a
+// fragment's <link>, that a script is putting in the tree.
+func (b *binder) noteInsertedLink(n *dom.Node) {
+	if n == nil || n.Type != dom.Element {
+		return
+	}
+	switch n.Tag {
+	case "link":
+		b.pendingLinks = append(b.pendingLinks, n)
+	case "#fragment":
+		for _, c := range n.Children {
+			if c.Type == dom.Element && c.Tag == "link" {
+				b.pendingLinks = append(b.pendingLinks, c)
+			}
+		}
+	}
 }
 
 // execute compiles and runs one script, returning whether it completed without
@@ -588,6 +679,7 @@ func (b *binder) execute(src, name string) (ok bool) {
 		b.logf("compile %s: %v", name, err)
 		return false
 	}
+	defer b.beginTask()()
 	defer func() {
 		if r := recover(); r != nil {
 			b.logf("panic in %s: %v", name, r)
@@ -669,7 +761,10 @@ func (b *binder) drainTimers(res *Result) {
 	// same "run pending async work" moment drainTimers already is. A no-op
 	// when b.workers is nil (no Worker ever created).
 	b.drainWorkerInboxes()
-	for len(b.jobs) > 0 {
+	for b.fireLinkLoads() || len(b.jobs) > 0 {
+		if len(b.jobs) == 0 {
+			continue // the links' listeners queued nothing: look once more
+		}
 		if res.TimersRun >= maxTimerJobs {
 			if !b.jobsCapWarned {
 				b.jobsCapWarned = true
@@ -687,22 +782,26 @@ func (b *binder) drainTimers(res *Result) {
 			if !b.jobs[i].readyAt.IsZero() && b.jobs[i].readyAt.After(now) {
 				continue // a repeating interval's own next firing isn't due yet
 			}
+			if b.jobs[i].outOfReach(now) {
+				continue // its time does not come in this render
+			}
 			priority := b.jobs[i].delay - b.jobs[i].skipped
 			if best == -1 || priority < bestPriority {
 				best, bestPriority = i, priority
 			}
 		}
 		if best == -1 {
-			return // every remaining job is a not-yet-due interval repeat
+			return // every remaining job is a not-yet-due interval repeat, or out of reach
 		}
 		for i := range b.jobs {
-			if i != best && (b.jobs[i].readyAt.IsZero() || !b.jobs[i].readyAt.After(now)) {
+			if i != best && (b.jobs[i].readyAt.IsZero() || !b.jobs[i].readyAt.After(now)) && !b.jobs[i].outOfReach(now) {
 				b.jobs[i].skipped++
 			}
 		}
 		job := b.jobs[best]
 		b.jobs = append(b.jobs[:best], b.jobs[best+1:]...)
 		res.TimersRun++
+		b.catchUp(job)
 		b.callSafely(job.fn, job.self)
 		if job.repeat && !b.cancelledTimers[job.id] {
 			b.jobs = append(b.jobs, timerJob{
@@ -714,11 +813,46 @@ func (b *binder) drainTimers(res *Result) {
 	}
 }
 
+// maxClockAhead is the most the page's clock is put ahead of the real one
+// over a render: how far into the page's future the render looks. It is more
+// than a debounce, a throttle or an animation waits. A timeout that asks for
+// a time further off than that does not run at all: an hourly refresh, a
+// cache's clean-up, the dialog that opens after five minutes on the page.
+// Each of those ran at once when timeouts ran whatever their delay, and one
+// that re-armed itself (GitHub's <relative-time> does, every hour) did so
+// until the cap on timer jobs, taking the page's other timers with it.
+const maxClockAhead = time.Minute
+
+// now is the time by the page's clock: see clockAhead.
+func (b *binder) now() time.Time { return time.Now().Add(b.clockAhead) }
+
+// outOfReach reports whether job asked for a time the page's clock cannot
+// get to in this render, now being the real time.
+func (job *timerJob) outOfReach(now time.Time) bool {
+	return !job.due.IsZero() && job.due.Sub(now) > maxClockAhead
+}
+
+// catchUp puts the page's clock forward to the time job, which is about to
+// run, asked to run at.
+func (b *binder) catchUp(job timerJob) {
+	if job.due.IsZero() {
+		return
+	}
+	ahead := job.due.Sub(b.now())
+	if room := maxClockAhead - b.clockAhead; ahead > room {
+		ahead = room
+	}
+	if ahead > 0 {
+		b.clockAhead += ahead
+	}
+}
+
 // callSafely invokes a stored callable, containing any error or panic.
 func (b *binder) callSafely(fn goja.Callable, self goja.Value, args ...goja.Value) {
 	if fn == nil {
 		return
 	}
+	defer b.beginTask()()
 	defer func() {
 		if r := recover(); r != nil {
 			b.logf("callback panic: %v", r)

@@ -132,6 +132,16 @@ func (b *binder) newURLSearchParams(init goja.Value) *goja.Object {
 		return b.vm.ToValue(encodeSearchParams(*pairs))
 	})
 	b.accessor(o, "size", func() goja.Value { return b.vm.ToValue(len(*pairs)) }, nil)
+	// The object itself iterates over its pairs, as entries() does: a
+	// script writes `for (const [name, value] of new URLSearchParams(q))`.
+	iterate := func(goja.FunctionCall) goja.Value {
+		out := make([]goja.Value, len(*pairs))
+		for i, p := range *pairs {
+			out[i] = b.vm.NewArray(p.k, p.v)
+		}
+		return b.newArrayIterator(out)
+	}
+	_ = o.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(iterate), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	return o
 }
 

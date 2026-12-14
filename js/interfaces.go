@@ -294,25 +294,29 @@ func (b *binder) ctorOf(g *goja.Object, name string) *goja.Object {
 	return nil
 }
 
-// newInterfaceCtor builds the goja constructable for one interface. Structural
-// interfaces return call.This unchanged (so `class C extends X {}` and direct
-// `new X()` both yield an instance with the correct prototype) — UNLESS a
-// custom-element upgrade is in progress (b.pendingUpgrade, set by
-// upgradeElement in customelements.go), in which case the real element's own
-// wrapper is returned instead, discarding the fresh object goja's own
-// [[Construct]] already allocated for call.This. This is the same trick the
-// HTML spec's own "upgrade an element" algorithm uses (a per-realm
-// construction stack the base HTMLElement constructor consults): it is what
-// makes `super()`, inside a `class X extends HTMLElement` constructor invoked
-// during an upgrade, end up mutating the REAL element rather than an
-// orphaned object with no connection to the DOM. DOMException and the Event
-// family populate the instance with their real fields.
+// newInterfaceCtor builds the goja constructable for one interface. A
+// structural interface's constructor is constructElement (customelements.go):
+// it keeps the object goja allocated, so that `class C extends X {}` and
+// `new X()` both yield an instance with the right prototype, unless the class
+// being constructed is a custom element's, which gets the element itself to
+// build on. DOMException, CSSStyleSheet and the Event family populate the
+// instance with their real fields.
 func (b *binder) newInterfaceCtor(name string, proto *goja.Object) *goja.Object {
 	var fn func(goja.ConstructorCall) *goja.Object
 	switch {
 	case name == "DOMException":
 		fn = func(call goja.ConstructorCall) *goja.Object {
 			return b.constructDOMException(call, proto)
+		}
+	case name == "CSSStyleSheet":
+		// new CSSStyleSheet(): a sheet of its own rules (see stylesheet.go).
+		fn = func(call goja.ConstructorCall) *goja.Object {
+			o := call.This
+			if o == nil {
+				o = b.vm.CreateObject(proto)
+			}
+			b.defineStyleSheet(o, &styleSheet{})
+			return o
 		}
 	case b.isEventInterface(name):
 		fn = func(call goja.ConstructorCall) *goja.Object {
@@ -324,14 +328,7 @@ func (b *binder) newInterfaceCtor(name string, proto *goja.Object) *goja.Object 
 			return o
 		}
 	default:
-		// Structural interface: honour the (possibly subclassed) call.This,
-		// unless an upgrade is pending — see the doc comment above.
-		fn = func(call goja.ConstructorCall) *goja.Object {
-			if b.pendingUpgrade != nil {
-				return b.pendingUpgrade
-			}
-			return nil
-		}
+		fn = b.constructElement
 	}
 	return b.vm.ToValue(fn).(*goja.Object)
 }

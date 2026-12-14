@@ -1061,20 +1061,18 @@ func TestCustomElementsRegistry(t *testing.T) {
 	// and, with nothing stopping the throw, never reaches the REST of that
 	// same script file, including an unrelated `classList.remove("no-js")`
 	// call that several nav links and controls depend on being CSS-unhidden
-	// (engine#130). define() now does real work (round 183, engine#319:
-	// customelements_test.go covers the upgrade+attachShadow mechanism
-	// itself) — get()/whenDefined() reflect what it recorded, but there is
-	// no 'x-foo' element anywhere in this page, so no construction happens
-	// (upgrade() stays a no-op regardless).
+	// (engine#130). The registry is a real one now: customelements_test.go
+	// covers what define() does. Here there is no 'x-foo' element anywhere
+	// in the page, so nothing is constructed.
 	_, logs, _ := runJS(t, page(`
 		console.log('type='+(typeof customElements));
 		console.log('define='+customElements.define('x-foo', function(){}));
 		console.log('get='+(typeof customElements.get('x-foo')));
 		console.log('upgrade='+customElements.upgrade(document.body));
-		customElements.whenDefined('x-foo').then(function(v){ console.log('whenDefined='+v); });
+		customElements.whenDefined('x-foo').then(function(v){ console.log('whenDefined='+(typeof v)); });
 	`))
 	mustHave(t, logs, "type=object", "define=undefined", "get=function",
-		"upgrade=undefined", "whenDefined=undefined")
+		"upgrade=undefined", "whenDefined=function")
 }
 
 func TestDocumentImplementationCreateHTMLDocument(t *testing.T) {
