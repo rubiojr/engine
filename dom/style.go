@@ -86,8 +86,5 @@ func (n *Node) SetStyleProperty(prop, val string) {
 			decls = append(decls, [2]string{prop, val})
 		}
 	}
-	if n.Attr == nil {
-		n.Attr = map[string]string{}
-	}
-	n.Attr["style"] = SerializeInlineStyle(decls)
+	n.SetAttr("style", SerializeInlineStyle(decls))
 }

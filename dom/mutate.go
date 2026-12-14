@@ -4,7 +4,6 @@
 package dom
 
 import (
-	"sort"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -104,6 +103,14 @@ func InsertBefore(parent, newChild, ref *Node) {
 		}
 		return
 	}
+	if ref == newChild {
+		// DOM Standard, "pre-insert" step 3: a node inserted before itself
+		// goes before its next sibling, that is, stays where it is. Without
+		// this, detaching it below also removed the reference, which was
+		// then not found, and the node went to the END of parent:
+		// body.prepend(body.firstChild) moved the first child last.
+		ref = nextSibling(newChild)
+	}
 	detach(newChild)
 	newChild.Parent = parent
 	if ref != nil {
@@ -116,6 +123,19 @@ func InsertBefore(parent, newChild, ref *Node) {
 		}
 	}
 	parent.Children = append(parent.Children, newChild)
+}
+
+// nextSibling is the node after n among its parent's children, or nil.
+func nextSibling(n *Node) *Node {
+	if n.Parent == nil {
+		return nil
+	}
+	for i, c := range n.Parent.Children {
+		if c == n && i+1 < len(n.Parent.Children) {
+			return n.Parent.Children[i+1]
+		}
+	}
+	return nil
 }
 
 // detach removes n from its current parent, if any.
@@ -213,11 +233,43 @@ var voidElements = map[string]bool{
 	"param": true, "source": true, "track": true, "wbr": true,
 }
 
+// rawTextElements are the HTML elements whose text children are serialized
+// as they are, with no escaping (HTML Standard §13.3, "Serializing HTML
+// fragments"): their content is not parsed as markup, so an escaped "&gt;"
+// in a <style> would be read back as those four characters and break the
+// rule it stands in.
+var rawTextElements = map[string]bool{
+	"style": true, "script": true, "xmp": true, "iframe": true,
+	"noembed": true, "noframes": true, "plaintext": true,
+}
+
+// inForeignContent reports whether n is inside an <svg> or <math> element:
+// there, <style> and <script> are ordinary elements whose text is escaped.
+func inForeignContent(n *Node) bool {
+	for p := n; p != nil; p = p.Parent {
+		if p.Tag == "svg" || p.Tag == "math" {
+			return true
+		}
+	}
+	return false
+}
+
+// textEscaper and attrEscaper are the HTML Standard's "escaping a string"
+// for a text node and for an attribute value.
+var (
+	textEscaper = strings.NewReplacer("&", "&amp;", "\u00a0", "&nbsp;", "<", "&lt;", ">", "&gt;")
+	attrEscaper = strings.NewReplacer("&", "&amp;", "\u00a0", "&nbsp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
+)
+
 // serialize writes an HTML serialization of n into sb.
 func serialize(sb *strings.Builder, n *Node) {
 	switch n.Type {
 	case Text:
-		sb.WriteString(html.EscapeString(n.Text))
+		if p := n.Parent; p != nil && rawTextElements[p.Tag] && !inForeignContent(p) {
+			sb.WriteString(n.Text)
+			return
+		}
+		textEscaper.WriteString(sb, n.Text)
 	case Comment:
 		sb.WriteString("<!--")
 		sb.WriteString(n.Text)
@@ -225,16 +277,11 @@ func serialize(sb *strings.Builder, n *Node) {
 	case Element:
 		sb.WriteByte('<')
 		sb.WriteString(n.Tag)
-		keys := make([]string, 0, len(n.Attr))
-		for k := range n.Attr {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range n.AttrNames() {
 			sb.WriteByte(' ')
-			sb.WriteString(k)
+			sb.WriteString(n.AttrName(k))
 			sb.WriteString(`="`)
-			sb.WriteString(html.EscapeString(n.Attr[k]))
+			attrEscaper.WriteString(sb, n.Attr[k])
 			sb.WriteByte('"')
 		}
 		sb.WriteByte('>')
@@ -264,7 +311,7 @@ func ParseFragment(htmlSrc string) ([]*Node, error) {
 	}
 	holder := &Node{Type: Element, Tag: "body", Attr: map[string]string{}}
 	budget := maxParsedNodes
-	convertChildren(container, holder, &budget)
+	convertChildren(container, holder, &budget, formattingAttrOrders(htmlSrc))
 	for _, c := range holder.Children {
 		c.Parent = nil
 	}

@@ -10,6 +10,7 @@
 package dom
 
 import (
+	"sort"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -34,6 +35,17 @@ const (
 	// server sent, confirmed live as react.dev's own "Minified React error
 	// #418" (hydration mismatch) cascading into a full client-side crash.
 	Comment
+)
+
+// ScriptState is a set of form-control states written by script; see
+// Node.ScriptState.
+type ScriptState uint8
+
+const (
+	// ScriptValue: the control's value was set through `.value`.
+	ScriptValue ScriptState = 1 << iota
+	// ScriptChecked: the control's checkedness was set through `.checked`.
+	ScriptChecked
 )
 
 // Node is a single DOM node. Elements carry a lowercased Tag and an attribute
@@ -62,6 +74,37 @@ type Node struct {
 	// into every cell, visibly wrong for cells the real page never intended
 	// to centre (see css/ua.go's quirks-mode table rule).
 	Quirks bool
+
+	// Doctype is set on the Document (root) node to the source's
+	// <!DOCTYPE ...>, nil when it had none. Nothing in the engine reads it
+	// beyond Quirks; it is kept for a host that writes the document back
+	// out and must give it the same doctype.
+	Doctype *Doctype
+
+	// AttrOrder is the order the element's attributes were given in: the
+	// source's order for a parsed element, then the order they were first
+	// set in. Attr is a map, which has none. It is a record, not the truth:
+	// a name here that is no longer in Attr was removed, and a name in Attr
+	// that is not here was written without SetAttr. AttrNames reads both.
+	AttrOrder []string
+
+	// AttrPrefix holds, for the attributes of an SVG or MathML element
+	// that the source wrote with a namespace prefix (`xlink:href`,
+	// `xml:lang`, `xmlns:xlink`), that prefix, keyed like Attr. The parser
+	// splits such a name, and Attr is keyed by its local part alone so that
+	// everything reading `href` finds an `xlink:href` too; the prefix is
+	// kept here for a serializer, which must write the name back whole.
+	AttrPrefix map[string]string
+
+	// ScriptState records which of a form control's states script wrote
+	// through an IDL property (`.value = …`, `.checked = …`). The engine
+	// keeps those states in Attr, where a `value` or `checked` content
+	// attribute also lives, so Attr alone cannot say whether a textarea's
+	// "value" or a checkbox's "checked" came from the markup or from
+	// script. Nothing in the engine reads it: it is kept for a host that
+	// writes the document back out, where the two are written differently
+	// (a typed textarea value is its text, not an attribute).
+	ScriptState ScriptState
 
 	// Indeterminate is an <input type=checkbox>'s own "indeterminate" IDL
 	// state (HTML Standard §4.10.5.1.19): unlike Checked, it has NO backing
@@ -169,6 +212,73 @@ func (n *Node) Attribute(name string) (string, bool) {
 	return v, ok
 }
 
+// Doctype is a document's <!DOCTYPE name PUBLIC "public" "system">.
+type Doctype struct {
+	Name, PublicID, SystemID string
+}
+
+// SetAttr sets attribute name to val, recording a new name at the end of
+// AttrOrder: the order a browser's attributes collection keeps.
+func (n *Node) SetAttr(name, val string) {
+	if n.Attr == nil {
+		n.Attr = map[string]string{}
+	}
+	if _, had := n.Attr[name]; !had {
+		n.forgetAttrOrder(name)
+		n.AttrOrder = append(n.AttrOrder, name)
+	}
+	n.Attr[name] = val
+}
+
+// forgetAttrOrder drops name from AttrOrder: a removed attribute that is set
+// again goes to the end, as it does in a browser.
+func (n *Node) forgetAttrOrder(name string) {
+	for i, k := range n.AttrOrder {
+		if k == name {
+			n.AttrOrder = append(n.AttrOrder[:i:i], n.AttrOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+// AttrName returns the name an attribute is written with in markup: the
+// key it has in Attr, behind the namespace prefix the source gave it, if
+// any (see AttrPrefix).
+func (n *Node) AttrName(key string) string {
+	if prefix := n.AttrPrefix[key]; prefix != "" {
+		return prefix + ":" + key
+	}
+	return key
+}
+
+// AttrNames returns the names of the element's attributes in the order they
+// were given (AttrOrder), followed by any that were written to Attr without
+// SetAttr, sorted so that the result is always the same.
+func (n *Node) AttrNames() []string {
+	if len(n.Attr) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(n.Attr))
+	seen := make(map[string]bool, len(n.Attr))
+	for _, k := range n.AttrOrder {
+		if _, ok := n.Attr[k]; ok && !seen[k] {
+			seen[k] = true
+			names = append(names, k)
+		}
+	}
+	if len(names) == len(n.Attr) {
+		return names
+	}
+	rest := make([]string, 0, len(n.Attr)-len(names))
+	for k := range n.Attr {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	return append(names, rest...)
+}
+
 // Classes returns the whitespace-split class list of an element.
 func (n *Node) Classes() []string {
 	c, ok := n.Attribute("class")
@@ -196,9 +306,9 @@ func Parse(htmlSrc string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc := &Node{Type: Document, Quirks: !hasDoctype(root)}
+	doc := &Node{Type: Document, Quirks: !hasDoctype(root), Doctype: doctypeOf(root)}
 	budget := maxParsedNodes
-	convertChildren(root, doc, &budget)
+	convertChildren(root, doc, &budget, formattingAttrOrders(htmlSrc))
 	attachDeclarativeShadowRoots(doc)
 	return doc, nil
 }
@@ -213,6 +323,26 @@ func hasDoctype(root *html.Node) bool {
 		}
 	}
 	return false
+}
+
+// doctypeOf is the parsed tree's <!DOCTYPE ...>, nil when it has none.
+func doctypeOf(root *html.Node) *Doctype {
+	for c := root.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.DoctypeNode {
+			continue
+		}
+		d := &Doctype{Name: c.Data}
+		for _, a := range c.Attr {
+			switch a.Key {
+			case "public":
+				d.PublicID = a.Val
+			case "system":
+				d.SystemID = a.Val
+			}
+		}
+		return d
+	}
+	return nil
 }
 
 // maxParsedNodes bounds the total nodes one Parse/ParseFragment call may
@@ -241,7 +371,7 @@ const maxParsedNodes = 200000
 // crashing or exhausting memory) — the same "reduce, don't drop entirely"
 // shape as the budget caps elsewhere in this codebase (css's
 // expandFunctionalPseudosBudget, js's cloneNode).
-func convertChildren(h *html.Node, parent *Node, budget *int) {
+func convertChildren(h *html.Node, parent *Node, budget *int, orders map[string][]string) {
 	for c := h.FirstChild; c != nil; c = c.NextSibling {
 		if *budget <= 0 {
 			return
@@ -263,15 +393,28 @@ func convertChildren(h *html.Node, parent *Node, budget *int) {
 				Parent: parent,
 			}
 			for _, a := range c.Attr {
-				el.Attr[strings.ToLower(a.Key)] = a.Val
+				// The first of a repeated name wins in the parser, which
+				// has dropped the others by now; a name seen twice here
+				// differs only in case, and keeps its first position.
+				key := strings.ToLower(a.Key)
+				if _, dup := el.Attr[key]; !dup && a.Namespace != "" {
+					if el.AttrPrefix == nil {
+						el.AttrPrefix = map[string]string{}
+					}
+					el.AttrPrefix[key] = a.Namespace
+				}
+				el.SetAttr(key, a.Val)
+			}
+			if order, ok := orders[formattingSignature(c.Data, c.Attr)]; ok && len(order) == len(el.AttrOrder) {
+				el.AttrOrder = append(el.AttrOrder[:0], order...)
 			}
 			parent.Children = append(parent.Children, el)
 			*budget--
 			if tag == "template" {
 				el.Content = &Node{Type: Element, Tag: "#fragment", Attr: map[string]string{}}
-				convertChildren(c, el.Content, budget)
+				convertChildren(c, el.Content, budget, orders)
 			} else {
-				convertChildren(c, el, budget)
+				convertChildren(c, el, budget, orders)
 			}
 		case html.TextNode:
 			// Preserve the raw text; whitespace handling is a layout concern.
@@ -281,6 +424,87 @@ func convertChildren(h *html.Node, parent *Node, budget *int) {
 				Parent: parent,
 			})
 			*budget--
+		}
+	}
+}
+
+// formattingElements are the HTML Standard's formatting elements (§13.2.4.3).
+// golang.org/x/net/html sorts their attributes in place, to compare them for
+// the "Noah's Ark" clause, so the tree it returns has lost their source
+// order; every other element keeps it.
+var formattingElements = map[string]bool{
+	"a": true, "b": true, "big": true, "code": true, "em": true, "font": true,
+	"i": true, "nobr": true, "s": true, "small": true, "strike": true,
+	"strong": true, "tt": true, "u": true,
+}
+
+// formattingSignature names a formatting element by its tag and its
+// attributes, in the parser's own sorted order: what the element still has
+// once the parser is done with it.
+func formattingSignature(tag string, attrs []html.Attribute) string {
+	if len(attrs) < 2 || !formattingElements[tag] {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(tag)
+	for _, a := range attrs {
+		sb.WriteByte(0)
+		sb.WriteString(a.Key)
+		sb.WriteByte(1)
+		sb.WriteString(a.Val)
+	}
+	return sb.String()
+}
+
+// formattingAttrOrders reads htmlSrc's start tags for the source order of
+// the attributes of its formatting elements, by signature, which is how
+// convertChildren finds an element's order again. Two elements with the same
+// attributes and values share a signature, and the first one's order: they
+// differ in nothing else. It returns nil when no formatting element has two
+// attributes, which costs the caller nothing.
+func formattingAttrOrders(htmlSrc string) map[string][]string {
+	var orders map[string][]string
+	z := html.NewTokenizer(strings.NewReader(htmlSrc))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return orders
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, hasAttr := z.TagName()
+			if !hasAttr || !formattingElements[string(name)] {
+				continue
+			}
+			tag := string(name)
+			var attrs []html.Attribute
+			var order []string
+			seen := map[string]bool{}
+			for more := true; more; {
+				var k, v []byte
+				k, v, more = z.TagAttr()
+				key := string(k)
+				if key == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+				order = append(order, key)
+				attrs = append(attrs, html.Attribute{Key: key, Val: string(v)})
+			}
+			if len(attrs) < 2 {
+				continue
+			}
+			sort.Slice(attrs, func(i, j int) bool {
+				if attrs[i].Key != attrs[j].Key {
+					return attrs[i].Key < attrs[j].Key
+				}
+				return attrs[i].Val < attrs[j].Val
+			})
+			sig := formattingSignature(tag, attrs)
+			if orders == nil {
+				orders = map[string][]string{}
+			}
+			if _, ok := orders[sig]; !ok {
+				orders[sig] = order
+			}
 		}
 	}
 }
