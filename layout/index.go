@@ -88,7 +88,11 @@ func BuildIndex(root *Box) map[*dom.Node]Rect {
 // itemRect is the border-box rect of one inline item (a word, image or break).
 func itemRect(it *InlineItem) Rect {
 	h := it.LineHeight
-	if it.Image != nil && it.ImgH > h {
+	if it.Image != nil && it.ImgH > h && it.Ascent <= 0 {
+		// An image whose display height was never resolved shows at its
+		// loaded height. One that was (Ascent carries it) can be SHORTER
+		// than its loaded bitmap — a 300x150 box sized down to 120x90 by
+		// CSS — and its rect is the displayed one.
 		h = it.ImgH
 	}
 	return Rect{X: it.X, Y: it.Y, W: it.Width, H: h}

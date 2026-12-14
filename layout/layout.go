@@ -1565,10 +1565,12 @@ func letterSpacingWidth(text string, st *css.Style) float64 {
 
 // isReplacedTag reports whether an element is a replaced box laid out at an
 // intrinsic size (a raster/SVG <img>, an inline <svg> rasterised upstream, a
-// <canvas>, or an <iframe> — the latter two sized from their own
-// width/height IDL attributes rather than anything decoded).
+// <canvas>, an <iframe> or a <video> — the latter three sized from their
+// own width/height attributes rather than anything decoded: a video's
+// frames are never loaded, so it keeps the 300x150 box of one that has no
+// intrinsic size yet, and its fallback children are not rendered).
 func isReplacedTag(tag string) bool {
-	return tag == "img" || tag == "svg" || tag == "canvas" || tag == "iframe"
+	return tag == "img" || tag == "svg" || tag == "canvas" || tag == "iframe" || tag == "video"
 }
 
 // isFormControlTag reports whether an element is a form control laid out as
@@ -1846,7 +1848,7 @@ func (l *layouter) imageSize(el *dom.Node) (float64, float64) {
 		}
 	}
 	w, h := attrFloat(el, "width"), attrFloat(el, "height")
-	if el.Tag == "canvas" || el.Tag == "iframe" {
+	if el.Tag == "canvas" || el.Tag == "iframe" || el.Tag == "video" {
 		// HTML Standard §4.12.5/§4.8.5: a <canvas> OR an <iframe> with no
 		// width/height content attribute defaults to 300x150 CSS pixels —
 		// unlike <img>, which has no intrinsic size at all to fall back to
