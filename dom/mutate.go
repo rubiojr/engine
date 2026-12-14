@@ -69,6 +69,16 @@ func AppendChild(parent, child *Node) {
 	detach(child)
 	child.Parent = parent
 	parent.Children = append(parent.Children, child)
+	adoptShadowHost(parent, child)
+}
+
+// adoptShadowHost marks child's subtree as belonging to the shadow tree its
+// new parent is in, or to none: a node that moves into a shadow tree, or out
+// of one, takes its subtree with it.
+func adoptShadowHost(parent, child *Node) {
+	if child.ShadowHost != parent.ShadowHost {
+		markShadowHost(child, parent.ShadowHost)
+	}
 }
 
 // RemoveChild removes child from parent's child list, clearing its Parent. It is
@@ -113,6 +123,7 @@ func InsertBefore(parent, newChild, ref *Node) {
 	}
 	detach(newChild)
 	newChild.Parent = parent
+	adoptShadowHost(parent, newChild)
 	if ref != nil {
 		for i, c := range parent.Children {
 			if c == ref {
@@ -142,6 +153,12 @@ func nextSibling(n *Node) *Node {
 func detach(n *Node) {
 	if n.Parent != nil {
 		RemoveChild(n.Parent, n)
+		return
+	}
+	// A top-level node of a shadow tree has no parent: it is in its host's
+	// shadow root, which it has to leave too, or it would be in two trees.
+	if host := n.ShadowHost; host != nil && host.Shadow != nil {
+		host.Shadow.RemoveChild(n)
 	}
 }
 

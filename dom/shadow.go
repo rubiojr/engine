@@ -51,10 +51,63 @@ func (sr *ShadowRoot) AppendChild(child *Node) {
 		}
 		return
 	}
-	RemoveChild(child.Parent, child)
+	detach(child)
 	child.Parent = nil
 	sr.Children = append(sr.Children, child)
 	markShadowHost(child, sr.Host)
+}
+
+// InsertBefore inserts child among sr's top-level nodes immediately before
+// ref, or at the end if ref is nil or not one of them, detaching child from
+// wherever it is first. A DocumentFragment stands for its children, as in
+// AppendChild.
+func (sr *ShadowRoot) InsertBefore(child, ref *Node) {
+	if child == nil {
+		return
+	}
+	if isFragment(child) {
+		for _, gc := range append([]*Node{}, child.Children...) {
+			sr.InsertBefore(gc, ref)
+		}
+		return
+	}
+	if ref == child {
+		return
+	}
+	detach(child)
+	child.Parent = nil
+	at := len(sr.Children)
+	for i, c := range sr.Children {
+		if c == ref {
+			at = i
+			break
+		}
+	}
+	sr.Children = append(sr.Children, nil)
+	copy(sr.Children[at+1:], sr.Children[at:])
+	sr.Children[at] = child
+	markShadowHost(child, sr.Host)
+}
+
+// RemoveChild takes child out of sr's top-level nodes, and its subtree out of
+// the shadow tree. It reports whether child was one of them.
+func (sr *ShadowRoot) RemoveChild(child *Node) bool {
+	for i, c := range sr.Children {
+		if c == child {
+			sr.Children = append(sr.Children[:i:i], sr.Children[i+1:]...)
+			markShadowHost(child, nil)
+			return true
+		}
+	}
+	return false
+}
+
+// Clear takes every node out of sr.
+func (sr *ShadowRoot) Clear() {
+	for _, c := range sr.Children {
+		markShadowHost(c, nil)
+	}
+	sr.Children = nil
 }
 
 // firstElementChild returns n's first Element-type child, or nil. Unlike
