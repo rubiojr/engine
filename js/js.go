@@ -567,7 +567,7 @@ func (b *binder) runScripts(res *Result) {
 // execute compiles and runs one script, returning whether it completed without
 // error. Compile and runtime errors (including interrupts) are contained.
 func (b *binder) execute(src, name string) (ok bool) {
-	prog, err := goja.Compile(name, src, false)
+	prog, err := compileScript(name, src)
 	if err != nil {
 		// goja has no ES-module support and no modern-syntax coverage
 		// beyond its own parser (bitcast/arrayLength-style "clear, named
@@ -579,7 +579,7 @@ func (b *binder) execute(src, name string) (ok bool) {
 		// own doc comment for the full rationale and why this only ever
 		// engages for a script that ALREADY failed to compile.
 		if transformed, ok2 := b.transpileModernJS(src, name); ok2 {
-			if prog2, err2 := goja.Compile(name, transformed, false); err2 == nil {
+			if prog2, err2 := compileScript(name, transformed); err2 == nil {
 				prog, err = prog2, nil
 			}
 		}

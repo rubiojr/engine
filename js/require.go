@@ -86,7 +86,7 @@ func (b *binder) requireModule(fromURL, specifier string) (goja.Value, error) {
 	}
 
 	wrapped := "(function(module, exports, require){\n" + cjs + "\n})"
-	prog, err := goja.Compile(abs, wrapped, false)
+	prog, err := compileScript(abs, wrapped)
 	if err != nil {
 		return nil, fmt.Errorf("compile failed: %s: %w", abs, err)
 	}

@@ -74,7 +74,7 @@ type workerTask struct {
 func newWorkerBinder(opt Options, deadline time.Time, root *binder) *binder {
 	self := &dom.Node{Type: dom.Element, Tag: "#worker-self"}
 	return &binder{
-		vm:         goja.New(),
+		vm:         newVM(),
 		opt:        opt,
 		cache:      map[*dom.Node]*goja.Object{},
 		windowNode: self,
@@ -309,7 +309,7 @@ func (b *binder) importScripts(call goja.FunctionCall) goja.Value {
 // swallowing it — the one case this package needs that for: importScripts'
 // own spec-mandated "rethrow errors" contract.
 func (b *binder) runRethrow(src, name string) error {
-	prog, err := goja.Compile(name, src, false)
+	prog, err := compileScript(name, src)
 	if err != nil {
 		return err
 	}

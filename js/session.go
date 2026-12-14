@@ -84,7 +84,7 @@ func Begin(root *dom.Node, opt Options) *Session {
 
 	now := time.Now()
 	b := &binder{
-		vm:          goja.New(),
+		vm:          newVM(),
 		root:        root,
 		opt:         opt,
 		cache:       map[*dom.Node]*goja.Object{},
