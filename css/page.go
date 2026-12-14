@@ -312,6 +312,6 @@ func DocumentPage(root *dom.Node, externalSheets []string, m Media, selector str
 	for _, sheet := range externalSheets {
 		rules = append(rules, ParsePageRules(sheet, m)...)
 	}
-	rules = append(rules, ParsePageRules(styleElementText([]*dom.Node{root}), m)...)
+	rules = append(rules, ParsePageRules(styleElementTextFor([]*dom.Node{root}, &m), m)...)
 	return ResolvePage(rules, selector)
 }

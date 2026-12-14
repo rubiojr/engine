@@ -553,7 +553,7 @@ func collectAuthorRules(root *dom.Node, m Media) []Rule {
 // separate collectAuthorRulesFrom(sr.Children, vw) call — never by this one,
 // and never by the document's — with no explicit check needed here.
 func collectAuthorRulesFrom(nodes []*dom.Node, m Media) []Rule {
-	return ParseStylesheetMedia(styleElementText(nodes), m)
+	return ParseStylesheetMedia(styleElementTextFor(nodes, &m), m)
 }
 
 // InlineStyleText returns the document's embedded stylesheet: the text of
@@ -565,11 +565,30 @@ func InlineStyleText(root *dom.Node) string {
 	return styleElementText([]*dom.Node{root})
 }
 
+// InlineStyleTextMedia is InlineStyleText restricted to the <style> elements
+// whose media attribute applies under m, as the cascade reads them: a
+// <style media="print"> gives nothing on screen.
+func InlineStyleTextMedia(root *dom.Node, m Media) string {
+	return styleElementTextFor([]*dom.Node{root}, &m)
+}
+
 // styleElementText concatenates the text of every <style> element under
 // nodes, in document order, one element per line: the document's embedded
 // stylesheet, as both the cascade (collectAuthorRulesFrom) and the page
 // context (DocumentPage, page.go) read it.
 func styleElementText(nodes []*dom.Node) string {
+	return styleElementTextFor(nodes, nil)
+}
+
+// styleElementTextFor is styleElementText that, given a Media, leaves out
+// every <style> element whose media attribute does not apply under it (HTML
+// Standard §4.2.6: the attribute says which media the styles apply to, and
+// the default is "all"). A <link media> was already honoured (external.go's
+// linkRef); a <style media="print"> or media="(prefers-color-scheme: dark)"
+// was applied unconditionally. A page saved as one file carries every linked
+// sheet as such a <style>, so its print and dark-mode sheets all applied at
+// once. With a nil Media every element is read, whatever its media.
+func styleElementTextFor(nodes []*dom.Node, m *Media) string {
 	var sb strings.Builder
 	var walk func(n *dom.Node, depth int)
 	walk = func(n *dom.Node, depth int) {
@@ -581,7 +600,7 @@ func styleElementText(nodes []*dom.Node) string {
 			// pathologically deep, script-built tree.
 			return
 		}
-		if n.Type == dom.Element && n.Tag == "style" {
+		if n.Type == dom.Element && n.Tag == "style" && styleMediaApplies(n, m) {
 			for _, c := range n.Children {
 				if c.Type == dom.Text {
 					sb.WriteString(c.Text)
@@ -597,6 +616,19 @@ func styleElementText(nodes []*dom.Node) string {
 		walk(n, 0)
 	}
 	return sb.String()
+}
+
+// styleMediaApplies reports whether a <style> element's media attribute
+// applies under m: always with a nil m, or with no (or an empty) attribute.
+func styleMediaApplies(n *dom.Node, m *Media) bool {
+	if m == nil {
+		return true
+	}
+	media, ok := n.Attribute("media")
+	if !ok || strings.TrimSpace(media) == "" {
+		return true
+	}
+	return mediaMatchesOn(media, *m)
 }
 
 // ruleIndex buckets a document stylesheet's rules by the id, class or tag their

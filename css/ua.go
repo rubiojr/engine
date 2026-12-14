@@ -25,6 +25,13 @@ var uaDescendantRules = ParseStylesheet(
 		// never matches one.
 		"details:not([open]) > :not(summary) { display: none }\n" +
 		"dialog:not([open]) { display: none; }\n" +
+		// A popover is not shown until something opens it (HTML Standard
+		// §15.3.1: `[popover]:not(:popover-open) { display: none }`), and
+		// nothing does in a static render: no click reaches a
+		// popovertarget button, and showPopover() is not implemented. An
+		// author rule that displays one still wins, as any author rule
+		// does over this sheet.
+		"[popover] { display: none; }\n" +
 		// <input>'s tag-level default (uaDeclarations, above) is the
 		// text-field look; these attribute-selector overrides narrow that
 		// for the subtypes that need something else. A button-like input
