@@ -1369,3 +1369,44 @@ func TestStripTrailingSelfCombinator(t *testing.T) {
 		}
 	}
 }
+
+// A class, id or attribute selector written after a pseudo-class belongs to
+// the same compound: ":root[data-layout=responsive]" asks for a root element
+// with that attribute, not for a pseudo-class of that name.
+func TestSimpleSelectorsAfterPseudoClass(t *testing.T) {
+	base, ps := splitPseudos(":root[data-layout=responsive]")
+	if base != "[data-layout=responsive]" || len(ps) != 1 || ps[0] != "root" {
+		t.Errorf("splitPseudos attr after pseudo = %q %v", base, ps)
+	}
+	base, ps = splitPseudos("a:not(.x).y:hover#z")
+	if base != "a.y#z" || len(ps) != 2 || ps[0] != "not(.x)" || ps[1] != "hover" {
+		t.Errorf("splitPseudos class after :not() = %q %v", base, ps)
+	}
+
+	root := mustParse(t, `<html class="dark" data-layout="responsive"><body><p class="a">x</p></body></html>`)
+	html := dom.Find(root, "html")
+	p := dom.Find(root, "p")
+	for _, tc := range []struct {
+		selector string
+		node     *dom.Node
+		want     bool
+	}{
+		{":root[data-layout=responsive]", html, true},
+		{":root[data-layout=fixed]", html, false},
+		{":root.dark", html, true},
+		{":root.light", html, false},
+		{":root[data-layout=responsive] .a", p, true},
+		{":root[data-layout=fixed] .a", p, false},
+		{":root.dark p:not(.b).a", p, true},
+		{":root.dark p:not(.b).c", p, false},
+	} {
+		sels := ParseSelectorList(tc.selector)
+		if len(sels) != 1 {
+			t.Errorf("%q parsed to %d selectors, want 1", tc.selector, len(sels))
+			continue
+		}
+		if got := sels[0].Matches(tc.node); got != tc.want {
+			t.Errorf("%q matches <%s> = %v, want %v", tc.selector, tc.node.Tag, got, tc.want)
+		}
+	}
+}

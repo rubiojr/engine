@@ -1579,7 +1579,57 @@ func splitPseudos(s string) (base string, pseudos []string) {
 		}
 	}
 	pseudos = append(pseudos, strings.TrimPrefix(rest[start:], ":"))
+	// A class, id or attribute selector may follow a pseudo-class in the same
+	// compound (":root[data-theme=dark]", ":root.dark", "a:not(.x).y"): it
+	// belongs to the base, not to the pseudo's name.
+	for i, p := range pseudos {
+		end := pseudoEnd(p)
+		if end < len(p) {
+			base += p[end:]
+			pseudos[i] = p[:end]
+		}
+	}
 	return base, pseudos
+}
+
+// pseudoEnd returns where the pseudo p (its leading ':' already removed)
+// ends: after its name and its parenthesised argument, if it has one. What
+// follows, if anything, is a class, id or attribute selector of the same
+// compound.
+func pseudoEnd(p string) int {
+	i := 0
+	for i < len(p) {
+		c := p[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == '.' || c == '#' || c == '[' || c == '(' {
+			break
+		}
+		i++
+	}
+	if i >= len(p) {
+		return len(p)
+	}
+	if p[i] != '(' {
+		return i
+	}
+	depth := 0
+	for ; i < len(p); i++ {
+		switch p[i] {
+		case '\\':
+			i++
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(p)
 }
 
 // pseudoNameArg splits a pseudo token into its lower-cased name and, for a
