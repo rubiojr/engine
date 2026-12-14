@@ -342,6 +342,10 @@ type binder struct {
 	// pendingLinks has the <link> elements a script inserted and has not
 	// been told the load of yet: see fireLinkLoads.
 	pendingLinks []*dom.Node
+	// requests has what each Request object a script made stands for, and
+	// requestProto is Request.prototype (see request.go).
+	requests     map[*goja.Object]*requestState
+	requestProto *goja.Object
 	// sheetCache has the CSSStyleSheet object of each <style> element that
 	// was asked for its sheet, and adoptedSheets what the document's
 	// adoptedStyleSheets was last set to (see stylesheet.go).

@@ -173,17 +173,16 @@ func (b *binder) installNet(g *goja.Object) {
 	g.Set("Headers", func(call goja.ConstructorCall) *goja.Object {
 		return b.newHeaders(headerMapFromArg(b.vm, call.Argument(0)))
 	})
-	g.Set("Request", func(call goja.ConstructorCall) *goja.Object {
-		o := b.vm.NewObject()
-		o.Set("url", call.Argument(0).String())
-		o.Set("method", "GET")
-		return o
-	})
+	g.Set("Request", b.newRequest)
+	if ctor, ok := g.Get("Request").(*goja.Object); ok {
+		b.requestProto, _ = ctor.Get("prototype").(*goja.Object)
+	}
 	g.Set("MessageChannel", func(call goja.ConstructorCall) *goja.Object { return b.newMessageChannel() })
 	g.Set("Response", func(call goja.ConstructorCall) *goja.Object {
 		return b.newResponseFromInit(call)
 	})
 	g.Set("AbortController", func(call goja.ConstructorCall) *goja.Object { return b.newAbortController() })
+	b.installAbortSignalStatics(g)
 }
 
 // newResponseFromInit implements `new Response(body, init)` (Fetch
@@ -224,20 +223,18 @@ func (b *binder) newResponseFromInit(call goja.ConstructorCall) *goja.Object {
 // that settles synchronously (the IO happens inline); .then/.catch reactions run
 // via goja's job queue as the call stack unwinds.
 func (b *binder) fetch(call goja.FunctionCall) goja.Value {
-	url := fetchURL(call.Argument(0))
-	method, headers, body := requestInit(b.vm, call.Argument(1))
+	url, method, headers, body, signal := b.fetchRequest(call.Argument(0), call.Argument(1))
 
 	promise, resolve, reject := b.vm.NewPromise()
 	// A signal that is ALREADY aborted before fetch() is even called must
 	// reject immediately (DOM §3.1/Fetch §4.1's own "signal is aborted"
 	// check) — the one case that is real and meaningful for THIS engine's
 	// always-synchronous fetch (see this function's own doc comment for
-	// why genuine mid-flight cancellation does not apply).
-	if initObj, ok := call.Argument(1).(*goja.Object); ok {
-		if sig, ok := initObj.Get("signal").(*goja.Object); ok && sig.Get("aborted").ToBoolean() {
-			_ = reject(sig.Get("reason"))
-			return b.vm.ToValue(promise)
-		}
+	// why genuine mid-flight cancellation does not apply). The signal is
+	// init's, or else that of the Request fetch() was given.
+	if signal != nil && signal.Get("aborted").ToBoolean() {
+		_ = reject(signal.Get("reason"))
+		return b.vm.ToValue(promise)
 	}
 	res, err := b.doRequest(method, url, headers, body)
 	if err != nil {
@@ -399,59 +396,6 @@ func (b *binder) newArrayIterator(values []goja.Value) *goja.Object {
 	})
 	_ = it.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(func(goja.FunctionCall) goja.Value { return it }), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
 	return it
-}
-
-// newAbortController builds a real AbortController/AbortSignal pair (DOM
-// Standard §3.1) — confirmed directly needed by go-wasmcontainers: Go's
-// own js/wasm net/http transport calls `new AbortController()` before
-// EVERY fetch and passes its `.signal` in the fetch init object, so the
-// global's mere absence threw "AbortController is not defined" before any
-// fetch could even start. This engine's own fetch() always completes
-// synchronously (the real I/O already happened inline by the time fetch()
-// returns — see fetch's own doc comment), so there is no genuinely
-// in-flight request for abort() to interrupt; `signal.aborted`/`.reason`
-// are still real and checked by fetch() itself (requestInit/fetch below)
-// for the one case that IS meaningful here: a signal already aborted
-// BEFORE fetch() is even called must reject immediately, not be silently
-// ignored.
-func (b *binder) newAbortController() *goja.Object {
-	ctrl := b.vm.NewObject()
-	signal := b.vm.NewObject()
-	signal.Set("aborted", false)
-	signal.Set("reason", goja.Undefined())
-	signal.Set("onabort", goja.Null())
-	signal.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		if call.Argument(0).String() == "abort" {
-			signal.Set("onabort", call.Argument(1))
-		}
-		return goja.Undefined()
-	})
-	signal.Set("removeEventListener", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	signal.Set("throwIfAborted", func(goja.FunctionCall) goja.Value {
-		if signal.Get("aborted").ToBoolean() {
-			panic(signal.Get("reason"))
-		}
-		return goja.Undefined()
-	})
-	ctrl.Set("signal", signal)
-	ctrl.Set("abort", func(call goja.FunctionCall) goja.Value {
-		if signal.Get("aborted").ToBoolean() {
-			return goja.Undefined()
-		}
-		reason := call.Argument(0)
-		if reason == nil || goja.IsUndefined(reason) {
-			reason = b.domException("AbortError", "signal is aborted without reason")
-		}
-		signal.Set("aborted", true)
-		signal.Set("reason", reason)
-		ev := b.newEvent("abort")
-		ev.Set("target", signal)
-		if fn := b.handlerFunc(signal.Get("onabort")); fn != nil {
-			b.callSafely(fn, signal, ev)
-		}
-		return goja.Undefined()
-	})
-	return ctrl
 }
 
 // resolved / rejected build already-settled promises.
