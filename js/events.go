@@ -4,8 +4,6 @@
 package js
 
 import (
-	"net/url"
-
 	"github.com/dop251/goja"
 
 	"github.com/go-webengine/engine/dom"
@@ -267,43 +265,4 @@ func applyEventInit(ev *goja.Object, init goja.Value) {
 	if v := obj.Get("cancelable"); v != nil && !goja.IsUndefined(v) {
 		ev.Set("cancelable", v.ToBoolean())
 	}
-}
-
-// buildURL constructs a WHATWG-ish URL object (a subset: the parsed components).
-func (b *binder) buildURL(ref string, baseV goja.Value) *goja.Object {
-	var u *url.URL
-	if base := optString(baseV); base != "" {
-		if bu, err := url.Parse(base); err == nil {
-			if r, err := url.Parse(ref); err == nil {
-				u = bu.ResolveReference(r)
-			}
-		}
-	}
-	if u == nil {
-		u, _ = url.Parse(ref)
-	}
-	if u == nil {
-		u = &url.URL{}
-	}
-	o := b.vm.NewObject()
-	o.Set("href", u.String())
-	o.Set("protocol", withColon(u.Scheme))
-	o.Set("host", u.Host)
-	o.Set("hostname", u.Hostname())
-	o.Set("port", u.Port())
-	o.Set("pathname", pathOr(u.Path))
-	o.Set("search", withPrefix("?", u.RawQuery))
-	o.Set("hash", withPrefix("#", u.Fragment))
-	o.Set("origin", origin(u))
-	o.Set("searchParams", b.newURLSearchParams(b.vm.ToValue(u.RawQuery)))
-	o.Set("toString", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(u.String()) })
-	return o
-}
-
-// optString returns the string of v unless it is undefined/null.
-func optString(v goja.Value) string {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
-		return ""
-	}
-	return v.String()
 }

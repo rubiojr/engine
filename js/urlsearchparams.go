@@ -25,12 +25,30 @@ func (b *binder) installURLSearchParams(g *goja.Object) {
 // kvPair is one ordered name/value entry.
 type kvPair struct{ k, v string }
 
+// searchParamsState is what a URLSearchParams object carries of itself.
+type searchParamsState struct{ pairs *[]kvPair }
+
 // newURLSearchParams builds a URLSearchParams over an init value: a query string
 // (optionally leading '?'), a plain object, an array of [k,v] pairs, or another
 // URLSearchParams-like object (its toString()).
 func (b *binder) newURLSearchParams(init goja.Value) *goja.Object {
-	pairs := b.parseSearchParamsInit(init)
+	return b.searchParamsObject(b.parseSearchParamsInit(init), nil)
+}
+
+// searchParamsObject is a URLSearchParams over pairs. One that belongs to
+// a URL shares the list with it and calls changed after each change, for
+// the URL to write its query again.
+func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Object {
+	if changed == nil {
+		changed = func() {}
+	}
 	o := b.vm.NewObject()
+	if b.searchParamsKey == nil {
+		b.searchParamsKey = goja.NewSymbol("searchParams")
+	}
+	// The list rides on the object under a symbol no script has, for
+	// `new URLSearchParams(other)` to copy it.
+	_ = o.DefineDataPropertySymbol(b.searchParamsKey, b.vm.ToValue(&searchParamsState{pairs}), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 
 	find := func(k string) (int, bool) {
 		for i, p := range *pairs {
@@ -78,10 +96,12 @@ func (b *binder) newURLSearchParams(init goja.Value) *goja.Object {
 		} else {
 			*pairs = append(*pairs, kvPair{k, v})
 		}
+		changed()
 		return goja.Undefined()
 	})
 	o.Set("append", func(call goja.FunctionCall) goja.Value {
 		*pairs = append(*pairs, kvPair{call.Argument(0).String(), call.Argument(1).String()})
+		changed()
 		return goja.Undefined()
 	})
 	o.Set("delete", func(call goja.FunctionCall) goja.Value {
@@ -93,10 +113,12 @@ func (b *binder) newURLSearchParams(init goja.Value) *goja.Object {
 			}
 		}
 		*pairs = kept
+		changed()
 		return goja.Undefined()
 	})
 	o.Set("sort", func(goja.FunctionCall) goja.Value {
 		sort.SliceStable(*pairs, func(i, j int) bool { return (*pairs)[i].k < (*pairs)[j].k })
+		changed()
 		return goja.Undefined()
 	})
 	o.Set("forEach", func(call goja.FunctionCall) goja.Value {
@@ -152,6 +174,15 @@ func (b *binder) parseSearchParamsInit(init goja.Value) *[]kvPair {
 		return pairs
 	}
 	if obj, ok := init.(*goja.Object); ok {
+		// Another URLSearchParams: a copy of its pairs.
+		if b.searchParamsKey != nil {
+			if v := obj.GetSymbol(b.searchParamsKey); v != nil {
+				if other, ok := v.Export().(*searchParamsState); ok {
+					*pairs = append(*pairs, *other.pairs...)
+					return pairs
+				}
+			}
+		}
 		// Array of [k,v] pairs?
 		if isArrayLike(obj) {
 			length := int(obj.Get("length").ToInteger())

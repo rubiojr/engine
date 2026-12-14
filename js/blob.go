@@ -57,16 +57,14 @@ func (b *binder) newBlob(call goja.ConstructorCall) *goja.Object {
 	return o
 }
 
-// installURL wires the URL global (buildURL's own constructor, events.go)
+// installURL wires the URL global (urlConstructor, url.go)
 // plus its own static createObjectURL/revokeObjectURL methods (File API
 // §8's "blob URL store") — shared between the main document's own
 // install() and every Worker's installWorkerGlobals, since both need
 // identical behaviour, each scoped to its OWN binder (see blobURLs' own
 // doc comment in js.go for why this is never a package-level registry).
 func (b *binder) installURL(g *goja.Object) {
-	ctorVal := b.vm.ToValue(func(call goja.ConstructorCall) *goja.Object {
-		return b.buildURL(call.Argument(0).String(), call.Argument(1))
-	})
+	var ctorVal goja.Value = b.urlConstructor()
 	if ctorObj, ok := ctorVal.(*goja.Object); ok {
 		ctorObj.Set("createObjectURL", func(call goja.FunctionCall) goja.Value {
 			obj, _ := call.Argument(0).(*goja.Object)

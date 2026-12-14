@@ -1449,8 +1449,8 @@ func TestConstructors(t *testing.T) {
 		var u=new URL('/p?q=1','https://h.com:8080');
 		console.log('url='+u.pathname+'|'+u.host+'|'+u.protocol+'|'+u.search+'|'+u.origin+'|'+u.port+'|'+u.hash+'|'+u.toString());
 		var u2=new URL('https://a.com/x'); console.log('url2='+u2.href);
-		var u3=new URL(String.fromCharCode(0)); console.log('url3='+(u3.href===''));
-		var u4=new URL(String.fromCharCode(0),'https://h.com'); console.log('url4='+(u4.href===''));
+		try { new URL(String.fromCharCode(0)); } catch (e) { console.log('url3='+e.name); }
+		var u4=new URL(String.fromCharCode(0),'https://h.com'); console.log('url4='+u4.href);
 		console.log('xhrtype='+(typeof XMLHttpRequest)+' fetchtype='+(typeof fetch));
 		var img=new Image();
 		console.log('node='+Node.ELEMENT_NODE+Node.TEXT_NODE+Node.DOCUMENT_NODE);
@@ -1458,7 +1458,7 @@ func TestConstructors(t *testing.T) {
 	mustHave(t, logs, "ev=xtruetrue", "dp=true", "cp=0 ts=0 it=false", "ce=5", "ce2=null",
 		"noinit=false", "mo=0",
 		"url=/p|h.com:8080|https:|?q=1|https://h.com:8080|8080|",
-		"url2=https://a.com/x", "url3=true", "url4=true", "xhrtype=function fetchtype=function", "node=139")
+		"url2=https://a.com/x", "url3=TypeError", "url4=https://h.com/", "xhrtype=function fetchtype=function", "node=139")
 }
 
 func TestLocationFields(t *testing.T) {

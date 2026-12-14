@@ -409,6 +409,9 @@ type binder struct {
 	// Worker).
 	blobs    map[*goja.Object][]byte
 	blobURLs map[string][]byte
+	// searchParamsKey is the symbol a URLSearchParams object keeps its
+	// list of pairs under; nil until the first one is made.
+	searchParamsKey *goja.Symbol
 	// wasmModules caches each WebAssembly.Module JS wrapper's underlying
 	// state (compiled form + isShared) by object identity — see
 	// wasmModuleState/wrapWasmModule in wasm.go.
