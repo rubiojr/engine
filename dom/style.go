@@ -23,7 +23,7 @@ func ParseInlineStyle(s string) [][2]string {
 		if prop == "" {
 			continue
 		}
-		out = append(out, [2]string{strings.ToLower(prop), val})
+		out = append(out, [2]string{StylePropertyName(prop), val})
 	}
 	return out
 }
@@ -43,9 +43,22 @@ func SerializeInlineStyle(decls [][2]string) string {
 	return sb.String()
 }
 
+// StylePropertyName is a property's name as a declaration is kept under:
+// lower case, but for a custom property, whose name is case-sensitive
+// (CSS Custom Properties §2: --avatarSize and --avatarsize are two
+// properties, and var() finds only the one it spells).
+func StylePropertyName(prop string) string {
+	prop = strings.TrimSpace(prop)
+	if strings.HasPrefix(prop, "--") {
+		return prop
+	}
+	return strings.ToLower(prop)
+}
+
 // StyleProperty reads one property of the element's inline style ("" if
-// unset); prop is a lowercased, hyphenated name (font-size).
+// unset); prop is a hyphenated name (font-size), or a custom property's.
 func (n *Node) StyleProperty(prop string) string {
+	prop = StylePropertyName(prop)
 	cur, _ := n.Attribute("style")
 	for _, d := range ParseInlineStyle(cur) {
 		if d[0] == prop {
@@ -59,7 +72,7 @@ func (n *Node) StyleProperty(prop string) string {
 // element's inline style, keeping the declarations' order, as a script's
 // el.style.fontSize = "…" or el.style.setProperty does (CSSOM §6.6.1).
 func (n *Node) SetStyleProperty(prop, val string) {
-	prop = strings.ToLower(strings.TrimSpace(prop))
+	prop = StylePropertyName(prop)
 	if prop == "" {
 		return
 	}

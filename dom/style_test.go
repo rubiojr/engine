@@ -45,3 +45,26 @@ func TestSetStyleProperty(t *testing.T) {
 		t.Fatalf("%q", n.Attr["style"])
 	}
 }
+
+// A custom property's name is case-sensitive: the style sheet reads
+// var(--avatarSize), and a declaration kept as --avatarsize is another
+// property.
+func TestCustomPropertyKeepsItsCase(t *testing.T) {
+	n := &Node{Type: Element, Tag: "img"}
+	n.SetStyleProperty("--avatarSize", "24px")
+	n.SetStyleProperty("Width", "24px")
+	if got, _ := n.Attribute("style"); got != "--avatarSize: 24px; width: 24px" {
+		t.Fatalf("style = %q", got)
+	}
+	if n.StyleProperty("--avatarSize") != "24px" || n.StyleProperty("--avatarsize") != "" {
+		t.Fatal("a custom property is found by its own spelling alone")
+	}
+	if n.StyleProperty("WIDTH") != "24px" {
+		t.Fatal("any other property is found whatever its case")
+	}
+	n.SetStyleProperty("--avatarsize", "1px")
+	n.SetStyleProperty("--avatarSize", "")
+	if got, _ := n.Attribute("style"); got != "width: 24px; --avatarsize: 1px" {
+		t.Fatalf("after removing: style = %q", got)
+	}
+}

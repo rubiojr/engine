@@ -138,6 +138,10 @@ func serializeInlineStyle(decls [][2]string) string { return dom.SerializeInline
 // camelToKebab converts a CSS-style camelCase property (backgroundColor) to its
 // hyphenated form (background-color). Already-hyphenated names pass through.
 func camelToKebab(s string) string {
+	if strings.HasPrefix(s, "--") {
+		// A custom property's name is its own, capitals and all.
+		return s
+	}
 	var sb strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -178,11 +182,11 @@ func (s *styleDynObj) Get(key string) goja.Value {
 		})
 	case "getPropertyValue":
 		return s.b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			return s.b.vm.ToValue(styleProp(s.n, strings.ToLower(call.Argument(0).String())))
+			return s.b.vm.ToValue(styleProp(s.n, call.Argument(0).String()))
 		})
 	case "removeProperty":
 		return s.b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			prop := strings.ToLower(call.Argument(0).String())
+			prop := call.Argument(0).String()
 			old := styleProp(s.n, prop)
 			setStyleProp(s.n, prop, "")
 			return s.b.vm.ToValue(old)
