@@ -61,7 +61,7 @@ func TestIntlDateTimeFormat(t *testing.T) {
 	// Fixed epoch: 2021-09-09T00:00:00Z.
 	logs := evalLog(t, `
 		var ts = Date.UTC(2021, 8, 9, 12, 30, 0);
-		var f = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric' });
+		var f = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
 		console.log('date=' + f.format(new Date(ts)));
 		var opts = new Intl.DateTimeFormat('en').resolvedOptions();
 		console.log('hasLocale=' + (opts.locale === 'en'));
@@ -114,21 +114,22 @@ func TestIntlEdgeCases(t *testing.T) {
 		"nan=NaN", "inf=∞", "ninf=-∞", "pct=50%", "nfParts=1", "small=42",
 		"rtZero=this day", "rtParts=1", "lfEmpty=true", "lfOne=solo", "lfParts=1",
 		"seg=1", "canonArr=2", "supValues=0", "locMax=en", "locMin=en",
-		"dtParts=1", "dtNow=true", "timeOnly=true", "full=true", "range=true",
+		"dtParts=5", "dtNow=true", "timeOnly=true", "full=true", "range=true",
 	} {
 		wantLog(t, logs, k)
 	}
 }
 
 func TestIntlToTimeCoercions(t *testing.T) {
-	// A bare number is treated as epoch ms; a non-date value falls back to now.
+	// A bare number is treated as epoch ms; a non-date value is written as an
+	// invalid Date is, and does not throw.
 	logs := evalLog(t, `
-		var f = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric' });
+		var f = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
 		console.log('epochNum=' + f.format(Date.UTC(2020, 0, 15)));
-		console.log('nowFallback=' + (f.format('not-a-date') !== ''));
+		console.log('notADate=' + f.format('not-a-date'));
 	`)
 	wantLog(t, logs, "epochNum=Jan 15, 2020")
-	wantLog(t, logs, "nowFallback=true")
+	wantLog(t, logs, "notADate=Invalid Date")
 }
 
 func TestIntlLocaleCoercions(t *testing.T) {
@@ -141,7 +142,7 @@ func TestIntlLocaleCoercions(t *testing.T) {
 		// Numeric and long month layouts.
 		var num = new Intl.DateTimeFormat('en', { month: 'numeric', day: 'numeric', year: 'numeric' });
 		console.log('numMonth=' + (num.format(new Date(Date.UTC(2021,2,4))) !== ''));
-		var lng = new Intl.DateTimeFormat('en', { month: 'long', day: 'numeric', year: 'numeric' });
+		var lng = new Intl.DateTimeFormat('en', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 		console.log('longMonth=' + lng.format(new Date(Date.UTC(2021,2,4))));
 	`)
 	wantLog(t, logs, "none=1,000")

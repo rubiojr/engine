@@ -7,7 +7,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/dop251/goja"
 )
@@ -54,6 +53,7 @@ func (b *binder) installIntl(g *goja.Object) {
 	intl.Set("supportedValuesOf", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
 
 	g.Set("Intl", intl)
+	b.installDateLocale()
 }
 
 // firstLocale returns the first requested locale (a string), defaulting to en.
@@ -218,105 +218,6 @@ func groupThousands(s string) string {
 	return sb.String()
 }
 
-// intlDateTimeFormat implements Intl.DateTimeFormat with a compact date/time
-// rendering driven by the common option keys.
-func (b *binder) intlDateTimeFormat() func(goja.ConstructorCall) *goja.Object {
-	return func(call goja.ConstructorCall) *goja.Object {
-		locale := firstLocale(call.Argument(0))
-		opts := call.Argument(1)
-		layout := "Jan 2, 2006"
-		if o, ok := opts.(*goja.Object); ok {
-			layout = dateLayout(o)
-		}
-		o := call.This
-		if o == nil {
-			o = b.vm.NewObject()
-		}
-		format := func(call goja.FunctionCall) goja.Value {
-			return b.vm.ToValue(b.toTime(call.Argument(0)).Format(layout))
-		}
-		o.Set("format", format)
-		o.Set("formatToParts", func(call goja.FunctionCall) goja.Value {
-			part := b.vm.NewObject()
-			part.Set("type", "literal")
-			part.Set("value", b.toTime(call.Argument(0)).Format(layout))
-			return b.vm.NewArray(part)
-		})
-		o.Set("formatRange", func(call goja.FunctionCall) goja.Value {
-			a := b.toTime(call.Argument(0)).Format(layout)
-			c := b.toTime(call.Argument(1)).Format(layout)
-			return b.vm.ToValue(a + " – " + c)
-		})
-		o.Set("resolvedOptions", b.resolvedOptions(locale, nil))
-		return o
-	}
-}
-
-// dateLayout derives a Go time layout from DateTimeFormat options (a pragmatic
-// subset: the common date/time-style and component combinations).
-func dateLayout(o *goja.Object) string {
-	get := func(k string) string {
-		v := o.Get(k)
-		if v == nil || goja.IsUndefined(v) {
-			return ""
-		}
-		return v.String()
-	}
-	hasDate := get("year") != "" || get("month") != "" || get("day") != "" || get("dateStyle") != ""
-	hasTime := get("hour") != "" || get("minute") != "" || get("second") != "" || get("timeStyle") != ""
-	date := ""
-	if hasDate {
-		month := "Jan"
-		switch get("month") {
-		case "2-digit", "numeric":
-			month = "1"
-		case "long":
-			month = "January"
-		}
-		date = month + " 2, 2006"
-		if get("weekday") == "long" {
-			date = "Monday, " + date
-		}
-	}
-	tm := ""
-	if hasTime {
-		tm = "3:04 PM"
-		if get("second") != "" {
-			tm = "3:04:05 PM"
-		}
-	}
-	switch {
-	case date != "" && tm != "":
-		return date + ", " + tm
-	case tm != "":
-		return tm
-	case date != "":
-		return date
-	default:
-		return "Jan 2, 2006"
-	}
-}
-
-// toTime coerces a Date object / epoch-ms number / date string to a time.Time.
-func (b *binder) toTime(v goja.Value) time.Time {
-	if v == nil || goja.IsUndefined(v) {
-		return time.Now().UTC()
-	}
-	if obj, ok := v.(*goja.Object); ok {
-		if fn, ok := goja.AssertFunction(obj.Get("getTime")); ok {
-			if res, err := fn(obj); err == nil {
-				return time.UnixMilli(res.ToInteger()).UTC()
-			}
-		}
-	}
-	// Numeric epoch ms.
-	f := v.ToFloat()
-	if !math.IsNaN(f) {
-		return time.UnixMilli(int64(f)).UTC()
-	}
-	return time.Now().UTC()
-}
-
 // intlPluralRules implements Intl.PluralRules with the English plural categories
 // (the overwhelmingly common case for these SPAs' default locale).
 func (b *binder) intlPluralRules() func(goja.ConstructorCall) *goja.Object {
@@ -346,27 +247,78 @@ func englishPlural(n float64) string {
 }
 
 // intlRelativeTimeFormat implements Intl.RelativeTimeFormat with plain English
-// "in N units" / "N units ago" phrasing.
+// "in N units" / "N units ago" phrasing, and with `numeric: "auto"` the
+// words English has for the nearest ones: yesterday, last month, next year.
 func (b *binder) intlRelativeTimeFormat() func(goja.ConstructorCall) *goja.Object {
 	return func(call goja.ConstructorCall) *goja.Object {
 		locale := firstLocale(call.Argument(0))
+		numeric := "always"
+		if opts, ok := call.Argument(1).(*goja.Object); ok {
+			if v := opts.Get("numeric"); v != nil && !goja.IsUndefined(v) {
+				numeric = v.String()
+			}
+		}
 		o := call.This
 		if o == nil {
 			o = b.vm.NewObject()
 		}
-		format := func(call goja.FunctionCall) goja.Value {
-			return b.vm.ToValue(relativeTime(call.Argument(0).ToFloat(), call.Argument(1).String()))
+		text := func(call goja.FunctionCall) string {
+			value, unit := call.Argument(0).ToFloat(), call.Argument(1).String()
+			if numeric == "auto" {
+				if word, ok := relativeTimeWord(value, unit); ok {
+					return word
+				}
+			}
+			return relativeTime(value, unit)
 		}
-		o.Set("format", format)
+		o.Set("format", func(call goja.FunctionCall) goja.Value {
+			return b.vm.ToValue(text(call))
+		})
 		o.Set("formatToParts", func(call goja.FunctionCall) goja.Value {
 			part := b.vm.NewObject()
 			part.Set("type", "literal")
-			part.Set("value", relativeTime(call.Argument(0).ToFloat(), call.Argument(1).String()))
+			part.Set("value", text(call))
 			return b.vm.NewArray(part)
 		})
-		o.Set("resolvedOptions", b.resolvedOptions(locale, nil))
+		o.Set("resolvedOptions", b.resolvedOptions(locale, map[string]interface{}{
+			"numeric": numeric,
+			"style":   "long",
+		}))
 		return o
 	}
+}
+
+// relativeTimeWord is what English says in place of a count for the unit
+// just past, the current one and the one coming: "last month" for -1
+// month, "today" for 0 days, "next year" for 1 year. It reports false
+// where English counts, as for hours and for any other value.
+func relativeTimeWord(value float64, unit string) (string, bool) {
+	unit = strings.TrimSuffix(unit, "s")
+	named := false
+	switch unit {
+	case "year", "quarter", "month", "week", "day":
+		named = true
+	case "hour", "minute", "second":
+	default:
+		return "", false
+	}
+	switch {
+	case value == 0 && unit == "second":
+		return "now", true
+	case value == 0 && unit == "day":
+		return "today", true
+	case value == 0:
+		return "this " + unit, true
+	case value == 1 && unit == "day":
+		return "tomorrow", true
+	case value == -1 && unit == "day":
+		return "yesterday", true
+	case value == 1 && named:
+		return "next " + unit, true
+	case value == -1 && named:
+		return "last " + unit, true
+	}
+	return "", false
 }
 
 // relativeTime renders a relative value/unit pair in English.
