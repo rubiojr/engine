@@ -519,22 +519,15 @@ type binder struct {
 	// independent event loop to block synchronously).
 	isWorker bool
 
-	// requireCache/requireFetched/requireBytes back require.go's runtime
-	// require() bridge — a classic script's own fallback-transpiled dynamic
-	// import() with a VARIABLE specifier (resolveURL can't be applied until
-	// the script is already running and has computed the string), as
-	// opposed to transpileModernJS's own static, string-literal case esbuild
-	// inlines directly at transpile time. requireCache maps each resolved
-	// absolute URL to its exports object, so a chunk required from two call
-	// sites (a shared vendor chunk) fetches once and returns the SAME
-	// object, matching real module-singleton semantics; requireFetched/
-	// requireBytes are ONE shared per-render budget (not per script) across
-	// every require() call AND transpileModernJS's own static-import
-	// resolution, so many separately-failing scripts on one page cannot
-	// each claim a fresh allowance.
-	requireCache   map[string]goja.Value
-	requireFetched int
-	requireBytes   int
+	// moduleMap is the page's module map: every ES module that has been
+	// imported, by address, so that a module is evaluated once and all its
+	// importers share it. moduleSources holds their fetched and rewritten
+	// sources and what fetching them has cost, and importMap the page's
+	// import map once importMapRead says it was looked for. See modules.go.
+	moduleMap     map[string]*moduleRecord
+	moduleSources moduleSources
+	importMap     *importMap
+	importMapRead bool
 }
 
 // Run builds the DOM binding on root (a dom.Document node), sets the JS-enabled
@@ -597,6 +590,8 @@ func (b *binder) runScripts(res *Result) {
 			res.ScriptsFailed++
 		}
 	}
+	// Module scripts are deferred: they run once the classic scripts have.
+	b.runModuleScripts(res)
 	b.fireLinkLoads()
 }
 
@@ -966,12 +961,17 @@ func (b *binder) hasPendingScripts() bool {
 			return true
 		}
 	}
-	return false
+	return b.hasPendingModuleScripts()
 }
 
 // scriptIsJS reports whether a <script>'s type is (classic) JavaScript. Module,
 // JSON and other typed scripts are skipped.
 func scriptIsJS(n *dom.Node) bool {
+	// A nomodule script is the fallback for a browser without modules,
+	// which this is not: running it too would start the page twice.
+	if _, nomodule := n.Attribute("nomodule"); nomodule {
+		return false
+	}
 	t, ok := n.Attribute("type")
 	if !ok {
 		return true

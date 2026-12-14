@@ -1783,10 +1783,10 @@ func TestScriptTypeFiltering(t *testing.T) {
 		<script>2</script>
 		<script src=""></script>
 	</body></html>`)
-	// Only the two classic scripts run; module/json are skipped; empty-src yields
-	// no source.
-	if res.ScriptsRun != 2 {
-		t.Fatalf("expected 2 classic scripts, got %+v", res)
+	// The two classic scripts and the module script run; json is data, and an
+	// empty src yields no source.
+	if res.ScriptsRun != 3 {
+		t.Fatalf("expected 3 scripts to run, got %+v", res)
 	}
 }
 

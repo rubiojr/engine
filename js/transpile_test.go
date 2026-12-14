@@ -376,9 +376,9 @@ func TestRequireFetchFailureRejectsCleanly(t *testing.T) {
 
 // FuzzRequireModule feeds arbitrary bytes as a required module's own fetched
 // source (untrusted web content, same reasoning as FuzzTranspileModernJS)
-// through requireModule's own transpile+compile+execute path. The only
+// through importModule's own rewrite+compile+evaluate path. The only
 // invariant held here is "never panics" — a module body esbuild or goja
-// rejects must surface as requireModule's own error return, which
+// rejects must surface as importModule's own error return, which
 // makeRequireFn turns into a rejected Promise, not a crash.
 func FuzzRequireModule(f *testing.F) {
 	seeds := []string{
@@ -405,6 +405,6 @@ func FuzzRequireModule(f *testing.F) {
 		}
 		sess := Begin(root, Options{PageURL: srv.URL + "/", Client: srv.Client(), Timeout: time.Second})
 		defer sess.Close()
-		_, _ = sess.b.requireModule(srv.URL+"/", "./x.js")
+		_, _ = sess.b.importModule(srv.URL + "/x.js")
 	})
 }

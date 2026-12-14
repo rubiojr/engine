@@ -347,19 +347,19 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   `MessagePort.postMessage`, via `MessageChannel`, is unaffected and
   delivers for real). goja has no ES-module support and a few ES2018+ gaps
   (async generators/`for await`, and ES2020 dynamic `import()` even outside
-  a module script — the latter the real blocker behind webpack/Turbopack's
-  own chunk-loading runtime never compiling, e.g. React Router's route
-  loader on github.com's own Support app, engine#412/#413); a script that
-  fails goja's `Compile` is retried through the same `esbuild` down-leveling
-  pass `<script type="module">` already used. A dynamic `import()` with a
-  STRING LITERAL specifier (`import("./x.js")`) is inlined directly by
-  esbuild at that point, same as a module graph's own static imports; one
-  with a VARIABLE specifier (`import(j.module)` — React Router's own real
-  shape, a value only known once the script is already running) can't be:
-  esbuild lowers it to a plain `require(x)` call instead, which a real
-  runtime bridge (`js/require.go`) backs for real — fetch, transpile,
-  execute, cached by resolved URL — so both gaps resolve without a JS
-  parser living in this repo, regardless of which form the specifier takes.
+  a module script); a script that fails goja's `Compile` is retried through
+  an `esbuild` down-leveling pass. **ES modules** run through a loader of
+  the engine's own (`js/modules.go`): each module is fetched once, turned
+  by `esbuild` into a function of its own (`require`, `exports`, `module`,
+  `import.meta`), and kept in one map by resolved URL, so two scripts that
+  import the same module get the same instance, as a page's module map
+  gives them. Bare specifiers resolve through the page's **import map**
+  (`<script type="importmap">`, `imports` and `scopes`); `import.meta.url`
+  is the module's own URL; a dynamic `import()` resolves against the
+  module that calls it and loads on demand, which is what a webpack or
+  rspack ESM runtime does for its chunks (`import("./" + chunk)`). The
+  static graph of a page's module scripts is fetched ahead, in parallel.
+  A `nomodule` script does not run.
 - **WebAssembly** (round 189): a page's own `WebAssembly.compile`/`instantiate`
   (and, since 2026-11-03, `compileStreaming`/`instantiateStreaming` —
   `instantiateStreaming(fetch(url))`, the overwhelmingly common real shape)

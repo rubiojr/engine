@@ -15,7 +15,6 @@ require (
 	github.com/go-opentype/opentype v0.21.1
 	github.com/go-pdfkit/pdfkit v0.21.0
 	github.com/go-pdfkit/reader v0.9.0
-	github.com/go-webengine/esbuildsandbox v0.1.0
 	github.com/go-widgets/painter v0.16.0
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	github.com/tetratelabs/wazero v1.12.0

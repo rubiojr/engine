@@ -42,7 +42,7 @@ document.getElementById("app").textContent = greeting + " from module";`))
 	return httptest.NewServer(mux)
 }
 
-// TestModuleGraphExecutesAndMutatesDOM proves the esbuild transpile path runs an
+// TestModuleGraphExecutesAndMutatesDOM proves the module loader runs an
 // ES-module graph end-to-end: the entry module imports a second module and its
 // DOM mutation is present in the rendered document.
 func TestModuleGraphExecutesAndMutatesDOM(t *testing.T) {
@@ -72,7 +72,7 @@ func TestModuleGraphExecutesAndMutatesDOM(t *testing.T) {
 }
 
 // TestInlineModuleExecutes proves an INLINE `<script type=module>` (no src) that
-// imports a local module is bundled and run, mutating the DOM.
+// imports a local module is run, mutating the DOM.
 func TestInlineModuleExecutes(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -107,15 +107,15 @@ func TestInlineModuleExecutes(t *testing.T) {
 // helper): a classic inline script creates a <script>, sets its type via the
 // PROPERTY (`s.type = 'module'`, not setAttribute), sets its src, and appends
 // it — and the module's own top-level code (a genuine ES module: it imports a
-// second file, which only the module-bundle path, not a plain classic-script
+// second file, which only the module loader, not a plain classic-script
 // run, can resolve) registers a window "load" listener. Two separate,
 // causally-linked bugs had to both be fixed for this to work: the missing
 // generic `.type` accessor (without it, the property assignment never touched
-// the real attribute, so the module-bundle pass never recognised the script
+// the real attribute, so the module pass never recognised the script
 // as a module at all — it silently ran as an ordinary classic script instead,
 // where the bare `import` below would itself throw a SyntaxError) and
 // settle()'s ordering (window "load" — a one-shot event — used to fire before
-// the module-bundle pass ran, so even a correctly-recognised module's own
+// the module pass ran, so even a correctly-recognised module's own
 // "load" listener registered too late to ever be called).
 func TestDynamicScriptTypeModuleSeesLoadEvent(t *testing.T) {
 	mux := http.NewServeMux()
@@ -156,8 +156,8 @@ func TestDynamicScriptTypeModuleSeesLoadEvent(t *testing.T) {
 	}
 }
 
-// TestModuleFetch404Fallback covers the fetch-failure path: an import of a
-// missing (404) module fails the bundle gracefully, leaving the DOM untouched.
+// TestModuleFetch404Fallback covers the fetch-failure path: a module whose
+// import is missing (404) does not run, and the DOM is left as it was.
 func TestModuleFetch404Fallback(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +167,7 @@ func TestModuleFetch404Fallback(t *testing.T) {
 	})
 	mux.HandleFunc("/entry.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript")
-		_, _ = w.Write([]byte(`import "/does-not-exist.js";`))
+		_, _ = w.Write([]byte(`import "/does-not-exist.js"; document.getElementById("app").textContent = "ran";`))
 	})
 	// /does-not-exist.js is intentionally unhandled -> 404.
 	srv := httptest.NewServer(mux)
@@ -179,23 +179,16 @@ func TestModuleFetch404Fallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, stats, ok := e.bundleModuleScripts(context.Background(), doc)
-	if ok {
-		t.Fatal("expected bundle to fail on a 404 import")
-	}
-	if stats.entries == 0 {
-		t.Fatal("expected entries>0")
-	}
 	if _, _, err := e.RenderDocument(context.Background(), doc, image.Rect(0, 0, 200, 100)); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(dom.TextContent(findByID(doc.Root, "app"))); got != "keep" {
-		t.Fatalf("failed bundle should leave DOM untouched: #app = %q", got)
+		t.Fatalf("a module with a missing import should leave the DOM untouched: #app = %q", got)
 	}
 }
 
 // TestModuleGraphDisabledJS confirms the module path is gated by DisableJS: with
-// JS off, the module graph is not bundled and the DOM is untouched.
+// JS off, the module graph does not run and the DOM is untouched.
 func TestModuleGraphDisabledJS(t *testing.T) {
 	srv := moduleFixtureServer()
 	defer srv.Close()
@@ -237,43 +230,10 @@ func TestClassicScriptUnaffectedByModulePath(t *testing.T) {
 	}
 }
 
-// TestNoModuleScriptsSkipsBundler proves bundleModuleScripts is a no-op (ok=false,
-// zero entries) for a page with no module scripts — the non-module fast path.
-func TestNoModuleScriptsSkipsBundler(t *testing.T) {
-	doc, _ := parseDoc(`<html><body><script>var x=1;</script></body></html>`)
-	_, stats, ok := New().bundleModuleScripts(context.Background(), doc)
-	if ok || stats.entries != 0 {
-		t.Fatalf("expected no-op for non-module page: ok=%v entries=%d", ok, stats.entries)
-	}
-}
-
-// TestResolveModuleSpecifier covers the resolver's branches.
-func TestResolveModuleSpecifier(t *testing.T) {
-	const page = "https://ex.com/app/index.html"
-	cases := []struct {
-		importer, spec, want string
-		ok                   bool
-	}{
-		{"", "https://cdn.ex/x.js", "https://cdn.ex/x.js", true},                   // absolute
-		{"", "/packs/a.js", "https://ex.com/packs/a.js", true},                     // root-relative vs page
-		{"https://ex.com/packs/a.js", "./b.js", "https://ex.com/packs/b.js", true}, // relative vs importer
-		{"https://ex.com/packs/sub/a.js", "../c.js", "https://ex.com/packs/c.js", true},
-		{"", "react", "", false}, // bare specifier
-		{"", "", "", false},      // empty
-	}
-	for _, c := range cases {
-		got, ok := resolveModuleSpecifier(page, c.importer, c.spec)
-		if ok != c.ok || got != c.want {
-			t.Errorf("resolveModuleSpecifier(%q,%q,%q) = %q,%v want %q,%v",
-				page, c.importer, c.spec, got, ok, c.want, c.ok)
-		}
-	}
-}
-
-// TestModuleBundleFailureFallback proves a module page whose import graph cannot
-// be resolved (bare specifier) fails the bundle gracefully: no panic, DOM
-// unchanged, ok=false with entries>0.
-func TestModuleBundleFailureFallback(t *testing.T) {
+// TestModuleBareSpecifierFallback proves a module that imports a bare
+// specifier the page has no import map for fails gracefully: no panic, and
+// the DOM unchanged.
+func TestModuleBareSpecifierFallback(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -282,7 +242,7 @@ func TestModuleBundleFailureFallback(t *testing.T) {
 	})
 	mux.HandleFunc("/e.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript")
-		_, _ = w.Write([]byte(`import x from "totally-bare-specifier"; x();`))
+		_, _ = w.Write([]byte(`import x from "totally-bare-specifier"; x(); document.getElementById("app").textContent = "ran";`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -293,80 +253,40 @@ func TestModuleBundleFailureFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, stats, ok := e.bundleModuleScripts(context.Background(), doc)
-	if ok {
-		t.Fatal("expected bundle to fail on a bare specifier")
-	}
-	if stats.entries == 0 {
-		t.Fatal("expected entries>0 for a module page")
-	}
-	// Full render must still succeed and leave the DOM untouched.
 	if _, _, err := e.RenderDocument(context.Background(), doc, image.Rect(0, 0, 200, 100)); err != nil {
 		t.Fatal(err)
 	}
 	app := findByID(doc.Root, "app")
 	if got := strings.TrimSpace(dom.TextContent(app)); got != "keep" {
-		t.Fatalf("failed bundle should leave DOM untouched: #app = %q", got)
+		t.Fatalf("a module that cannot be linked should leave the DOM untouched: #app = %q", got)
 	}
 }
 
-// TestAwaitBoundedTimesOutWhenFnNeverReturns proves the wall-clock guard added
-// after a live hang: rendering developer.mozilla.org left the render stuck for
-// minutes inside esbuild's api.Build (a synchronous call with no context/
-// cancellation) long after its own 20s bundle budget had expired — the
-// deadline was being honoured by the plugin's individual resolve/load
-// callbacks, but nothing stopped esbuild's internal scanner from taking far
-// longer to drain an already-queued backlog. awaitBounded is what
-// bundleModuleScripts now waits on instead of the raw call: it must return
-// promptly once ctx is done, even though fn (standing in for api.Build) never
-// returns on its own — the abandoned goroutine is left running rather than
-// held onto.
-func TestAwaitBoundedTimesOutWhenFnNeverReturns(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	block := make(chan struct{}) // never closed: fn "hangs" like the live esbuild call did
-	start := time.Now()
-	_, ok := awaitBounded(ctx, func() int {
-		<-block
-		return 42
-	})
-	if ok {
-		t.Fatal("expected ok=false: fn never returns before ctx is done")
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("awaitBounded blocked for %s past ctx's 20ms deadline", elapsed)
-	}
-}
-
-// TestAwaitBoundedReturnsResult covers the ordinary path: fn returns well
-// before ctx expires, so its value passes through unchanged.
-func TestAwaitBoundedReturnsResult(t *testing.T) {
-	v, ok := awaitBounded(context.Background(), func() string { return "done" })
-	if !ok || v != "done" {
-		t.Errorf("awaitBounded = %q,%v want %q,true", v, ok, "done")
-	}
-}
-
-// TestModuleBundleAbandonedOnBudget is the integration-level companion to
-// TestAwaitBoundedTimesOutWhenFnNeverReturns: with a bundle context that is
-// already past its deadline by the time bundleModuleScripts runs (a page
-// whose module fetch would otherwise hang), the call returns quickly with
-// ok=false and a stats.firstErr naming the abandonment, rather than blocking.
-func TestModuleBundleAbandonedOnBudget(t *testing.T) {
-	// release must close BEFORE srv.Close() runs (srv.Close() blocks until every
-	// handler has returned) — deferred in this order so LIFO unwinds it first.
-	release := make(chan struct{})
+// TestModuleImportMapEndToEnd renders a page whose module takes a library
+// by the name its import map gives it, the way an app built against
+// "react" does.
+func TestModuleImportMapEndToEnd(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><body><script type="module" src="/e.js"></script></body></html>`))
+		_, _ = w.Write([]byte(`<html><head><script type="importmap">{"imports":{"lib":"/vendor/lib.js"}}</script></head>` +
+			`<body><div id="app">x</div><script type="module" src="/assets/entry.js"></script></body></html>`))
 	})
-	mux.HandleFunc("/e.js", func(w http.ResponseWriter, r *http.Request) {
-		<-release // would hang the request well past the test's deadline below
+	mux.HandleFunc("/assets/entry.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`import { name } from "lib";
+			import("./" + "chunk.js").then(function (m) { document.getElementById("app").textContent = name + " " + m.where; });`))
+	})
+	mux.HandleFunc("/assets/chunk.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`export const where = new URL(import.meta.url).pathname;`))
+	})
+	mux.HandleFunc("/vendor/lib.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`export const name = "LIB";`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	defer close(release)
 
 	e := New()
 	e.Client = srv.Client()
@@ -374,64 +294,35 @@ func TestModuleBundleAbandonedOnBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	start := time.Now()
-	_, stats, ok := e.bundleModuleScripts(ctx, doc)
-	elapsed := time.Since(start)
-	if ok {
-		t.Fatal("expected the bundle to be abandoned, not to succeed")
+	if _, _, err := e.RenderDocument(context.Background(), doc, image.Rect(0, 0, 200, 100)); err != nil {
+		t.Fatal(err)
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("bundleModuleScripts blocked for %s past its own budget", elapsed)
-	}
-	if !strings.Contains(stats.firstErr, "abandoned") {
-		t.Errorf("stats.firstErr = %q, want it to mention the bundle was abandoned", stats.firstErr)
+	if got := strings.TrimSpace(dom.TextContent(findByID(doc.Root, "app"))); got != "LIB /assets/chunk.js" {
+		t.Fatalf("#app = %q, want %q", got, "LIB /assets/chunk.js")
 	}
 }
 
-// moduleGlobFixtureServer serves an entry module containing a dynamic import
-// with a template-literal glob pattern whose variable segment is the FIRST
-// path component (`./${id}/index.js`) — the shape of a common real-world
-// i18n idiom (one locale-named directory, then a fixed file), and the one
-// that actually reproduced the live bug: with no fixed literal directory
-// ahead of the wildcard, esbuild's glob starts scanning at ResolveDir itself
-// rather than some named subdirectory of it, so a real ResolveDir of "/"
-// recursively walked the host's entire real filesystem tree. A pattern with
-// a fixed leading directory (e.g. `./chunks/${id}.js`) does not reproduce
-// this: if "chunks" doesn't exist it fails fast as an unresolved import
-// instead, real bug or not.
-func moduleGlobFixtureServer() *httptest.Server {
+// TestModuleTemplateImportIsFetched is the regression test for a dynamic
+// import whose specifier is a template with its variable part first, such
+// as a locale's directory. A bundler takes that shape for a glob, and
+// esbuild's once walked the host's real file system from its root for it.
+// Modules are no longer bundled: the import is a fetch of the address it
+// names when it runs, and nothing looks at a directory.
+func TestModuleTemplateImportIsFetched(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<html><body><script type="module" src="/entry.js"></script></body></html>`))
+		_, _ = w.Write([]byte(`<html><body><div id="app">x</div><script type="module" src="/entry.js"></script></body></html>`))
 	})
 	mux.HandleFunc("/entry.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript")
-		_, _ = w.Write([]byte("const id = 'a'; import(`./${id}/index.js`);"))
+		_, _ = w.Write([]byte("const id = 'a'; import(`./${id}/index.js`).then(function (m) { document.getElementById('app').textContent = m.locale; });"))
 	})
-	return httptest.NewServer(mux)
-}
-
-// TestModuleGlobImportDoesNotWalkRealFilesystem is the regression test for the
-// bug fixed by using github.com/go-webengine/esbuildsandbox's ResolveDir:
-// before it, every OnLoadResult (and the Stdin entry) in this file declared
-// ResolveDir "/", so a page merely containing a glob-shaped dynamic import
-// made the engine recursively walk the host's real root filesystem —
-// observed live rendering a production MDN page, ~9s spent almost entirely
-// in readdir/symlink syscalls for a single render (pprof). This test is
-// integration-level on purpose: esbuildsandbox's own package tests prove its
-// ResolveDir itself is safe, but only this test proves bundleModuleScripts
-// actually WIRES it into every ResolveDir esbuild sees here, so a future edit
-// reintroducing a stray "/" at one of the three call sites in modules.go
-// would still be caught. With the sandbox in place the glob resolves to zero
-// matches immediately, so this must complete well within a tight bound
-// rather than stall the bundle budget.
-func TestModuleGlobImportDoesNotWalkRealFilesystem(t *testing.T) {
-	srv := moduleGlobFixtureServer()
+	mux.HandleFunc("/a/index.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`export const locale = "A";`))
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	e := New()
@@ -440,19 +331,14 @@ func TestModuleGlobImportDoesNotWalkRealFilesystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	start := time.Now()
-	_, stats, ok := e.bundleModuleScripts(ctx, doc)
-	elapsed := time.Since(start)
-	if !ok {
-		t.Fatalf("bundle failed: %s", stats.firstErr)
+	if _, _, err := e.RenderDocument(context.Background(), doc, image.Rect(0, 0, 200, 100)); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(stats.firstErr, "abandoned") {
-		t.Fatalf("bundle was abandoned (budget exhausted): %s", stats.firstErr)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("the render took %s", elapsed)
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("bundleModuleScripts took %s — a glob import likely walked real directories again", elapsed)
+	if got := strings.TrimSpace(dom.TextContent(findByID(doc.Root, "app"))); got != "A" {
+		t.Fatalf("#app = %q, want %q", got, "A")
 	}
 }
