@@ -243,7 +243,7 @@ func TestAttributes(t *testing.T) {
 		scr.type='module';
 		console.log('type1='+scr.type+' attr1='+scr.getAttribute('type'));
 	`))
-	mustHave(t, logs, "hasAttrs0=true names0=class,data-existing,id",
+	mustHave(t, logs, "hasAttrs0=true names0=id,class,data-existing",
 		"ga=1 has=true miss=null", "ta=true ta2=false",
 		"type0=\"\"", "type1=module attr1=module",
 		"hid=true", "hid2=false", "id=newid", "cn=x y", "val=v", "chk=true", "chk2=false", "props=hsti",
@@ -2423,4 +2423,142 @@ func TestMutationObserverAttributeFilterImpliesAttributes(t *testing.T) {
 		setTimeout(function(){ console.log('fired='+fired); }, 0);
 	`))
 	mustHave(t, logs, "fired=true")
+}
+
+// TestClientJSOnlyWhereAsked pins that the client-js signal is a swap of the
+// page's own client-nojs class, never a class added to a page that has no
+// such convention.
+func TestClientJSOnlyWhereAsked(t *testing.T) {
+	root, err := dom.Parse(`<html class="a"><head></head><body></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	MarkJSEnabled(root)
+	if got := dom.Find(root, "html").Attr["class"]; got != "a" {
+		t.Fatalf("class = %q, want it untouched", got)
+	}
+	root, err = dom.Parse(`<html><head></head><body></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	MarkJSEnabled(root)
+	if _, ok := dom.Find(root, "html").Attr["class"]; ok {
+		t.Fatalf("a class attribute was added to a page without client-nojs")
+	}
+	root, err = dom.Parse(`<html class="x client-nojs"><head></head><body></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	MarkJSEnabled(root)
+	if got := dom.Find(root, "html").Attr["class"]; got != "x client-js" {
+		t.Fatalf("class = %q, want %q", got, "x client-js")
+	}
+}
+
+// TestScriptStateMarksPropertyWrites checks that a host can tell a form
+// state script wrote through an IDL property from one in the markup.
+func TestScriptStateMarksPropertyWrites(t *testing.T) {
+	doc, err := dom.Parse(`<html><body>
+<textarea id="t" value="markup">text</textarea><textarea id="u">text</textarea>
+<input id="c" type="checkbox" checked><input id="d" type="checkbox">
+<script>
+document.getElementById('u').value = 'typed';
+document.getElementById('d').checked = true;
+</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Run(doc, Options{})
+	byID := map[string]*dom.Node{}
+	var walk func(*dom.Node)
+	walk = func(n *dom.Node) {
+		if id, ok := n.Attribute("id"); ok {
+			byID[id] = n
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(doc)
+	want := map[string]dom.ScriptState{"t": 0, "u": dom.ScriptValue, "c": 0, "d": dom.ScriptChecked}
+	for id, state := range want {
+		n := byID[id]
+		if n == nil {
+			t.Fatalf("no #%s", id)
+		}
+		if n.ScriptState != state {
+			t.Errorf("#%s: ScriptState = %b, want %b", id, n.ScriptState, state)
+		}
+	}
+}
+
+// TestReflectedPropertiesReachTheDOM checks that markup built through IDL
+// properties, and an image made with new Image(), end up in the document.
+func TestReflectedPropertiesReachTheDOM(t *testing.T) {
+	doc, err := dom.Parse(`<html><head></head><body><script>
+var m = document.createElement('meta'); m.name = 'generator'; m.content = 'script';
+document.head.appendChild(m);
+var s = document.createElement('script'); s.async = true; document.head.appendChild(s);
+var img = new Image(3, 4); img.src = 'a.png'; img.alt = 'added'; document.body.appendChild(img);
+</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Run(doc, Options{})
+	meta := dom.Find(doc, "meta")
+	if meta == nil || meta.Attr["name"] != "generator" || meta.Attr["content"] != "script" {
+		t.Fatalf("meta = %+v, want name and content set", meta)
+	}
+	img := dom.Find(doc, "img")
+	if img == nil {
+		t.Fatal("the image made with new Image() is not in the document")
+	}
+	for name, want := range map[string]string{"src": "a.png", "alt": "added", "width": "3", "height": "4"} {
+		if got := img.Attr[name]; got != want {
+			t.Errorf("img %s = %q, want %q", name, got, want)
+		}
+	}
+	var async bool
+	var walk func(*dom.Node)
+	walk = func(n *dom.Node) {
+		if _, ok := n.Attribute("async"); ok && n.Tag == "script" {
+			async = true
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if !async {
+		t.Error("script.async = true did not set the attribute")
+	}
+}
+
+// TestSelectValueSelectsAnOption pins a <select>'s value property: reading
+// it gives the selected option's value, setting it selects the option with
+// that value and writes no value attribute, and options lists its options.
+func TestSelectValueSelectsAnOption(t *testing.T) {
+	doc, err := dom.Parse(`<html><body>
+<select id="s"><option value="a">A</option><option value="b" selected>B</option><option>  C  c </option></select>
+<p id="out"></p>
+<script>
+var s = document.getElementById('s');
+var before = s.value + '/' + s.options.length;
+s.value = 'C c';
+document.getElementById('out').textContent = before + '/' + s.value + '/' + s.selectedIndex;
+</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Run(doc, Options{})
+	html := dom.InnerHTML(doc)
+	if !strings.Contains(html, ">b/3/C c/2<") {
+		t.Errorf("script read the wrong values: %s", html)
+	}
+	if strings.Contains(html, `<select id="s" value`) {
+		t.Errorf("setting a select's value wrote a value attribute: %s", html)
+	}
+	if !strings.Contains(html, `<option selected="">  C  c </option>`) || strings.Contains(html, `value="b" selected`) {
+		t.Errorf("the option with the value is not the one selected: %s", html)
+	}
 }

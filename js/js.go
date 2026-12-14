@@ -778,12 +778,16 @@ func (b *binder) emitLog(s string) {
 	b.opt.Log(s)
 }
 
-// setClientJS marks the document root as JS-enabled (client-js) and clears the
-// no-JS fallback class — the single change that restores JS-gated CSS (e.g.
-// MediaWiki's nav collapse) even if the page's own scripts do not run.
+// setClientJS swaps the document root's no-JS fallback class (client-nojs)
+// for the JS-enabled one (client-js), the single change that restores
+// JS-gated CSS (e.g. MediaWiki's nav collapse) even if the page's own
+// scripts do not run. It is the page's own convention, so a root that does
+// not carry client-nojs is left alone: a page that never asked for the
+// signal must not grow a class it did not set, which a host that reads the
+// DOM back, such as one that saves the page, would otherwise see.
 func (b *binder) setClientJS() {
 	html := dom.Find(b.root, "html")
-	if html == nil {
+	if html == nil || !classContains(html, "client-nojs") {
 		return
 	}
 	classRemove(html, "client-nojs")

@@ -5,7 +5,6 @@ package js
 
 import (
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -332,19 +331,13 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	o.Set("hasAttributes", func(call goja.FunctionCall) goja.Value {
 		return b.vm.ToValue(len(n.Attr) > 0)
 	})
-	// getAttributeNames should return names in attribute-insertion order, but
-	// dom.Node stores attributes in a plain Go map (see dom.Node.Attr's own
-	// doc comment) with no recorded insertion order — sorting alphabetically
-	// is the deterministic choice available from that storage. Real callers
-	// (enumerating/copying an element's attributes, checking "any data-*
-	// attribute") don't depend on the exact order, only on seeing every name
-	// exactly once, which this preserves.
+	// getAttributeNames: the names come in the order the attributes were given (see
+	// dom.Node.AttrOrder), which is the order a browser returns them in.
 	o.Set("getAttributeNames", func(call goja.FunctionCall) goja.Value {
-		names := make([]string, 0, len(n.Attr))
-		for name := range n.Attr {
-			names = append(names, name)
+		names := n.AttrNames()
+		if names == nil {
+			names = []string{}
 		}
-		sort.Strings(names)
 		return b.vm.ToValue(names)
 	})
 	o.Set("toggleAttribute", func(call goja.FunctionCall) goja.Value {
@@ -653,11 +646,40 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "offsetParent", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
 	b.accessor(o, "dataset", func() goja.Value { return b.newDataset(n) }, nil)
 	b.accessor(o, "value",
-		func() goja.Value { v, _ := n.Attribute("value"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "value", v.String()) })
+		func() goja.Value {
+			if n.Tag == "select" {
+				// A <select> has no value attribute: its value is its
+				// selected option's (HTML Standard §4.10.7).
+				opts := byTag(n, "option")
+				if i := selectedOptionIndex(n); i >= 0 && i < len(opts) {
+					return b.vm.ToValue(optionValue(opts[i]))
+				}
+				return b.vm.ToValue("")
+			}
+			v, _ := n.Attribute("value")
+			return b.vm.ToValue(v)
+		},
+		func(v goja.Value) {
+			if n.Tag == "select" {
+				// Setting it selects the first option with that value and
+				// no other; it never writes a value attribute, which a
+				// <select> does not have.
+				want, chosen := v.String(), -1
+				for i, opt := range byTag(n, "option") {
+					if chosen < 0 && optionValue(opt) == want {
+						chosen = i
+					}
+				}
+				b.selectOptionAt(n, chosen)
+				return
+			}
+			n.ScriptState |= dom.ScriptValue
+			b.setAttr(n, "value", v.String())
+		})
 	b.accessor(o, "checked",
 		func() goja.Value { _, ok := n.Attribute("checked"); return b.vm.ToValue(ok) },
 		func(v goja.Value) {
+			n.ScriptState |= dom.ScriptChecked
 			if v.ToBoolean() {
 				b.setAttr(n, "checked", "")
 			} else {
@@ -801,6 +823,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			})
 	}
 	if n.Tag == "select" {
+		b.accessor(o, "options", func() goja.Value { return b.wrapList(byTag(n, "option")) }, nil)
 		b.accessor(o, "selectedIndex",
 			func() goja.Value { return b.vm.ToValue(selectedOptionIndex(n)) },
 			func(v goja.Value) { b.selectOptionAt(n, int(v.ToInteger())) })
@@ -814,6 +837,29 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	b.accessor(o, "title",
 		func() goja.Value { v, _ := n.Attribute("title"); return b.vm.ToValue(v) },
 		func(v goja.Value) { b.setAttr(n, "title", v.String()) })
+	// The string and boolean attributes an element reflects as IDL
+	// properties of the same meaning (HTML Standard §2.6.1), beyond the
+	// ones set up one by one around here. Without them a script building
+	// markup through properties — `meta.name = …; meta.content = …`,
+	// `img.alt = …`, `link.rel = …`, `script.async = true` — wrote plain
+	// JS expandos that never reached the DOM, so the element it appended
+	// had none of what it was given.
+	for prop, attr := range reflectedStrings[n.Tag] {
+		b.accessor(o, prop,
+			func() goja.Value { v, _ := n.Attribute(attr); return b.vm.ToValue(v) },
+			func(v goja.Value) { b.setAttr(n, attr, v.String()) })
+	}
+	for prop, attr := range reflectedBooleans[n.Tag] {
+		b.accessor(o, prop,
+			func() goja.Value { _, ok := n.Attribute(attr); return b.vm.ToValue(ok) },
+			func(v goja.Value) {
+				if v.ToBoolean() {
+					b.setAttr(n, attr, "")
+				} else {
+					b.removeAttr(n, attr)
+				}
+			})
+	}
 	// lang/dir — plain reflected HTMLElement attributes (HTML Standard §3.2.6),
 	// the same shape as title above, but genuinely common in real scripts
 	// (locale/direction feature-detection and RTL-aware widgets) and, unlike
@@ -940,6 +986,29 @@ func selectedOptionIndex(sel *dom.Node) int {
 	return -1
 }
 
+// optionValue is an <option>'s value: its value attribute, or without one
+// its text with white space stripped and collapsed (HTML Standard
+// §4.10.10).
+func optionValue(opt *dom.Node) string {
+	if v, ok := opt.Attribute("value"); ok {
+		return v
+	}
+	var sb strings.Builder
+	var walk func(*dom.Node)
+	walk = func(n *dom.Node) {
+		for _, c := range n.Children {
+			switch c.Type {
+			case dom.Text:
+				sb.WriteString(c.Text)
+			case dom.Element:
+				walk(c)
+			}
+		}
+	}
+	walk(opt)
+	return strings.Join(strings.Fields(sb.String()), " ")
+}
+
 // selectOptionAt marks the i-th <option> descendant (document order) of sel
 // as selected, clearing "selected" from every other option. An out-of-range
 // i (matching how selectedIndex=-1 or an overlarge index behaves in a real
@@ -961,10 +1030,7 @@ func (b *binder) selectOptionAt(sel *dom.Node, i int) {
 // all of it for free.
 func (b *binder) setAttr(n *dom.Node, name, val string) {
 	oldVal, had := n.Attribute(name)
-	if n.Attr == nil {
-		n.Attr = map[string]string{}
-	}
-	n.Attr[name] = val
+	n.SetAttr(name, val)
 	b.recordAttributeMutation(n, name, oldVal, had)
 }
 
@@ -1930,6 +1996,13 @@ func cloneNodeDepth(n *dom.Node, deep bool, depth int, budget *int) *dom.Node {
 		for k, v := range n.Attr {
 			c.Attr[k] = v
 		}
+		c.AttrOrder = append([]string(nil), n.AttrOrder...)
+		if n.AttrPrefix != nil {
+			c.AttrPrefix = make(map[string]string, len(n.AttrPrefix))
+			for k, v := range n.AttrPrefix {
+				c.AttrPrefix[k] = v
+			}
+		}
 	}
 	// Past either cap, stop descending: the clone's subtree below this point
 	// is left empty rather than crashing — the only degradation that keeps
@@ -1958,4 +2031,63 @@ func cloneNodeDepth(n *dom.Node, deep bool, depth int, budget *int) *dom.Node {
 		}
 	}
 	return c
+}
+
+// reflectedStrings maps, per tag, an IDL property to the content attribute
+// it reflects as a string. Properties that need more than a plain copy
+// (href, src, value, type, title, …) are defined where the element's object
+// is built and are not listed here.
+var reflectedStrings = map[string]map[string]string{
+	"meta":       {"name": "name", "content": "content", "httpEquiv": "http-equiv", "media": "media"},
+	"img":        {"alt": "alt", "srcset": "srcset", "sizes": "sizes", "crossOrigin": "crossorigin", "loading": "loading", "decoding": "decoding", "referrerPolicy": "referrerpolicy", "useMap": "usemap", "name": "name"},
+	"link":       {"rel": "rel", "media": "media", "as": "as", "crossOrigin": "crossorigin", "integrity": "integrity", "hreflang": "hreflang", "referrerPolicy": "referrerpolicy", "imageSrcset": "imagesrcset", "imageSizes": "imagesizes", "charset": "charset"},
+	"a":          {"rel": "rel", "target": "target", "download": "download", "hreflang": "hreflang", "referrerPolicy": "referrerpolicy", "name": "name"},
+	"area":       {"alt": "alt", "rel": "rel", "target": "target", "download": "download", "coords": "coords", "shape": "shape"},
+	"script":     {"charset": "charset", "crossOrigin": "crossorigin", "integrity": "integrity", "referrerPolicy": "referrerpolicy", "htmlFor": "for", "event": "event"},
+	"style":      {"media": "media"},
+	"iframe":     {"name": "name", "srcdoc": "srcdoc", "allow": "allow", "width": "width", "height": "height", "loading": "loading", "referrerPolicy": "referrerpolicy"},
+	"form":       {"name": "name", "target": "target", "acceptCharset": "accept-charset", "autocomplete": "autocomplete"},
+	"input":      {"name": "name", "placeholder": "placeholder", "alt": "alt", "accept": "accept", "autocomplete": "autocomplete", "pattern": "pattern", "min": "min", "max": "max", "step": "step", "defaultValue": "value"},
+	"textarea":   {"name": "name", "placeholder": "placeholder", "autocomplete": "autocomplete", "wrap": "wrap"},
+	"select":     {"name": "name", "autocomplete": "autocomplete"},
+	"button":     {"name": "name"},
+	"label":      {"htmlFor": "for"},
+	"output":     {"htmlFor": "for", "name": "name"},
+	"source":     {"srcset": "srcset", "sizes": "sizes", "media": "media"},
+	"track":      {"kind": "kind", "srclang": "srclang", "label": "label"},
+	"video":      {"poster": "poster", "preload": "preload", "crossOrigin": "crossorigin"},
+	"audio":      {"preload": "preload", "crossOrigin": "crossorigin"},
+	"object":     {"data": "data", "name": "name", "useMap": "usemap", "width": "width", "height": "height"},
+	"embed":      {"width": "width", "height": "height"},
+	"base":       {"target": "target"},
+	"td":         {"headers": "headers", "abbr": "abbr"},
+	"th":         {"headers": "headers", "abbr": "abbr", "scope": "scope"},
+	"ol":         {"type": "type"},
+	"optgroup":   {"label": "label"},
+	"option":     {"label": "label"},
+	"slot":       {"name": "name"},
+	"map":        {"name": "name"},
+	"q":          {"cite": "cite"},
+	"blockquote": {"cite": "cite"},
+	"time":       {"dateTime": "datetime"},
+	"html":       {"version": "version"},
+}
+
+// reflectedBooleans maps, per tag, an IDL property to the boolean content
+// attribute it reflects.
+var reflectedBooleans = map[string]map[string]string{
+	"script":   {"async": "async", "defer": "defer", "noModule": "nomodule"},
+	"img":      {"isMap": "ismap"},
+	"iframe":   {"allowFullscreen": "allowfullscreen"},
+	"input":    {"required": "required", "readOnly": "readonly", "multiple": "multiple", "autofocus": "autofocus", "defaultChecked": "checked"},
+	"textarea": {"required": "required", "readOnly": "readonly", "autofocus": "autofocus"},
+	"select":   {"required": "required", "multiple": "multiple", "autofocus": "autofocus"},
+	"button":   {"autofocus": "autofocus"},
+	"form":     {"noValidate": "novalidate"},
+	"video":    {"autoplay": "autoplay", "controls": "controls", "loop": "loop", "playsInline": "playsinline"},
+	"audio":    {"autoplay": "autoplay", "controls": "controls", "loop": "loop"},
+	"ol":       {"reversed": "reversed"},
+	"track":    {"default": "default"},
+	"option":   {"defaultSelected": "selected"},
+	"a":        {},
 }

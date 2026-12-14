@@ -22,10 +22,7 @@ func classSet(n *dom.Node) ([]string, map[string]bool) {
 
 // writeClasses stores the ordered class list back onto the element's class attr.
 func writeClasses(n *dom.Node, classes []string) {
-	if n.Attr == nil {
-		n.Attr = map[string]string{}
-	}
-	n.Attr["class"] = strings.Join(classes, " ")
+	n.SetAttr("class", strings.Join(classes, " "))
 }
 
 // classAdd adds each name to the element's class list (idempotent, order-stable).
@@ -197,10 +194,7 @@ func (s *styleDynObj) Get(key string) goja.Value {
 
 func (s *styleDynObj) Set(key string, val goja.Value) bool {
 	if key == "cssText" {
-		if s.n.Attr == nil {
-			s.n.Attr = map[string]string{}
-		}
-		s.n.Attr["style"] = val.String()
+		s.n.SetAttr("style", val.String())
 		return true
 	}
 	setStyleProp(s.n, camelToKebab(key), val.String())

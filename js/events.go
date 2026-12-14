@@ -9,6 +9,7 @@ import (
 	"github.com/dop251/goja"
 
 	"github.com/go-webengine/engine/dom"
+	"strconv"
 )
 
 // eventListenerEntry is one registered listener: the callback plus its own
@@ -238,8 +239,19 @@ func (b *binder) installConstructors(g *goja.Object) {
 	b.installMutationObserver(g)
 
 	b.installURL(g)
+	// new Image(width, height) is a detached <img> (HTML Standard
+	// §4.8.3): `var i = new Image(); i.src = …; parent.appendChild(i)` is
+	// how scripts have added images since before createElement was common.
+	// A bare object here took the properties and then failed to be
+	// appended, so the image never reached the document.
 	g.Set("Image", func(call goja.ConstructorCall) *goja.Object {
-		return b.vm.NewObject()
+		img := dom.NewElement("img")
+		for i, name := range []string{"width", "height"} {
+			if arg := call.Argument(i); !goja.IsUndefined(arg) {
+				img.SetAttr(name, strconv.FormatInt(arg.ToInteger(), 10))
+			}
+		}
+		return b.wrap(img).ToObject(b.vm)
 	})
 }
 
