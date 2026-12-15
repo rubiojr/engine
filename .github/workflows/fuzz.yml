@@ -4,14 +4,14 @@ name: fuzz
 # intermittently exits non-zero with "context deadline exceeded" when a worker does
 # not wind down within -fuzztime even though no crasher was found, which made it a
 # false-red PR gate. The deterministic seed-corpus run stays in ci.yml (blocking).
-# The fuzz step is strict: any non-zero exit of fuzzrun (1 = a crasher or a
-# failure, 2 = a run that could not be made) is red. The benign deadline is exit 0.
+# The fuzz step is strict: any non-zero exit of scripts/fuzz.sh (1 = a crasher or
+# a failure, 2 = a run that could not be made) is red. The benign deadline is exit 0.
 # A crasher's input is uploaded as an artifact (add it under testdata/fuzz to
 # turn it into a permanent ci.yml regression case).
 #
-# The targets are NOT listed here. fuzzrun finds every `func FuzzXxx(f *testing.F)`
-# by parsing the test files, so a new target is fuzzed without anyone remembering
-# to add a step.
+# The targets are NOT listed here. scripts/fuzz.sh asks `go test -list '^Fuzz'`
+# for the targets of every package and runs `go test -fuzz` on each, so a new
+# target is fuzzed without anyone remembering to add a step.
 on:
   schedule:
     - cron: '0 3 * * *'
@@ -33,13 +33,19 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-go@v7
         with: { go-version: '1.27.5' }
-      # fuzzrun exits 0 for a pass or the benign deadline, 1 for a CRASH or a
-      # failure, 2 when the run could not be made: any non-zero exit is red, and the
-      # crasher input is uploaded below. The run: is ONE command, with no shell
+      # scripts/fuzz.sh exits 0 for a pass or the benign deadline, 1 for a CRASH or
+      # a failure, 2 when the run could not be made: any non-zero exit is red, and
+      # the crasher input is uploaded below. The run: is ONE command, with no shell
       # around it (no "|| true", no status test, no continue-on-error): anything
-      # else can lose the crasher. fuzzrun audit refuses it.
-      - name: fuzz every target (found by parsing, not listed)
-        run: go run github.com/go-fleettools/fuzzrun@v0.12.0 run --time 3m --jobs 2 --parallel 2 --logs fuzz-logs
+      # else can lose the crasher. Three minutes a target, two targets at a time,
+      # two workers each.
+      - name: fuzz every target (found by go test -list, not listed)
+        env:
+          FUZZ_SECONDS: "180"
+          FUZZ_JOBS: "2"
+          FUZZ_PARALLEL: "2"
+          FUZZ_LOGS: fuzz-logs
+        run: bash scripts/fuzz.sh
       - name: upload any fuzz-discovered corpus
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7

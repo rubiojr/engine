@@ -47,7 +47,7 @@ permissions:
 
 jobs:
   vuln:
-    name: govulncheck, judged by vulngate
+    name: govulncheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,23 +68,23 @@ jobs:
       # 1.27.3.
       - run: go version
 
-      # NO `set -o pipefail`, deliberately. govulncheck exits non-zero over
-      # findings it has decided this module does not call, and ZERO over
-      # some it has -- which is the whole reason vulngate exists. An unread
-      # scan is caught instead by the emptiness check below and by vulngate,
-      # which believes a run only when it carried a config AND an SBOM.
+      # PLAIN govulncheck, AND ITS EXIT STATUS IS THE GATE. In its text mode
+      # it exits 3 when this module CALLS a vulnerable symbol, of a dependency
+      # or of the standard library, and non-zero too when it could not load
+      # the packages, so an unread scan is red and not clean; neither is
+      # swallowed here (no `|| true`, no pipe).
       #
-      # @latest FOR THE JUDGE, NOT A PIN, and the reason is measured: a pin
-      # inside a `run:` block is read by no dependency manager, so it rots in
-      # silence. For a judge whose whole value is knowing today's rules, and
-      # which already refuses an advisory database older than 21 days,
-      # newest is the correct answer and not a convenience.
-      - name: govulncheck, judged by vulngate
+      # `-show verbose` because the exit status says nothing about an
+      # advisory in a module this one requires but does not call: those are
+      # only listed, and without the flag they are only counted. READ THAT
+      # LIST: an advisory there with a released fix is an upgrade to make,
+      # and nothing here turns the lane red for it.
+      #
+      # govulncheck is the version tools/govulncheck/go.mod requires, which a
+      # dependency manager reads and updates; a version in a `run:` block is
+      # read by none.
+      - name: govulncheck
         run: |
           set -eu
-          go -C "${{ github.workspace }}/tools/vulngate" install golang.org/x/vuln/cmd/govulncheck
-          go -C "${{ github.workspace }}/tools/vulngate" install github.com/go-fleettools/fleettools/cmd/vulngate
-          BIN="$(go env GOPATH)/bin"
-          "$BIN/govulncheck" -format json ./... > /tmp/vuln.json || true
-          test -s /tmp/vuln.json || { echo "::error::govulncheck wrote nothing at all"; exit 1; }
-          "$BIN/vulngate" --go "$(go env GOVERSION)" /tmp/vuln.json
+          go -C "${{ github.workspace }}/tools/govulncheck" install golang.org/x/vuln/cmd/govulncheck
+          "$(go env GOPATH)/bin/govulncheck" -show verbose ./...
