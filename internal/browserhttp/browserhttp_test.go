@@ -3,7 +3,8 @@
 //
 // Taken from github.com/go-browserhttp/browserhttp v0.2.0
 // (browserhttp_test.go). The upstream licence is in the LICENSE file beside
-// this one.
+// this one. Changed here: the tests of the embedded fallback roots, which
+// come from golang.org/x/crypto/x509roots/fallback/bundle.
 
 package browserhttp
 
@@ -16,15 +17,18 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"iter"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
+	"golang.org/x/crypto/x509roots/fallback/bundle"
 )
 
 func TestNewClientShape(t *testing.T) {
@@ -394,11 +398,95 @@ func TestLoadBaseRootPoolSystemErrorFallsBack(t *testing.T) {
 }
 
 func TestEmbeddedBundleIsUsableAndFresh(t *testing.T) {
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM([]byte(embeddedRootsPEM())) {
-		t.Fatal("embedded Mozilla bundle failed to parse as PEM")
+	for root := range embeddedRoots() {
+		if _, err := x509.ParseCertificate(root.Certificate); err != nil {
+			t.Fatalf("embedded Mozilla bundle has a root that does not parse: %v", err)
+		}
 	}
-	if n := len(pool.Subjects()); n < 100 {
+	if n := len(embeddedRootPool().Subjects()); n < 100 {
 		t.Fatalf("embedded bundle has only %d roots; expected the full Mozilla list", n)
+	}
+}
+
+// useEmbeddedRoots makes the embedded bundle be roots, and every dial verify
+// against the embedded bundle alone, until the test ends.
+func useEmbeddedRoots(t *testing.T, roots ...bundle.Root) {
+	t.Helper()
+	origRoots, origConfig := embeddedRoots, newTLSConfig
+	embeddedRoots = func() iter.Seq[bundle.Root] { return slices.Values(roots) }
+	newTLSConfig = func(host string, _ Options) *utls.Config {
+		return &utls.Config{ServerName: host, RootCAs: embeddedRootPool()}
+	}
+	t.Cleanup(func() { embeddedRoots, newTLSConfig = origRoots, origConfig })
+}
+
+// A root of the embedded bundle is trusted by the uTLS handshake.
+func TestDialVerifiesAgainstEmbeddedRoot(t *testing.T) {
+	ca := newTestCA(t)
+	host := tlsServer(t, ca.issue(t, time.Now().Add(-time.Minute), time.Now().Add(time.Hour),
+		[]net.IP{net.ParseIP("127.0.0.1")}, nil))
+	useEmbeddedRoots(t, bundle.Root{Certificate: ca.cert.Raw})
+
+	conn, err := dialChromeTLS(context.Background(), "tcp", host, Options{})
+	if err != nil {
+		t.Fatalf("chain to an embedded root rejected: %v", err)
+	}
+	conn.Close()
+}
+
+// A constraint the bundle puts on a root (NSS's distrust-after date) is
+// applied by the uTLS handshake: the chain it refuses does not verify, and
+// the one it accepts does.
+func TestDialAppliesEmbeddedRootConstraint(t *testing.T) {
+	ca := newTestCA(t)
+	host := tlsServer(t, ca.issue(t, time.Now().Add(-time.Minute), time.Now().Add(time.Hour),
+		[]net.IP{net.ParseIP("127.0.0.1")}, nil))
+
+	var seen string
+	useEmbeddedRoots(t, bundle.Root{Certificate: ca.cert.Raw, Constraint: func(chain []*x509.Certificate) error {
+		if len(chain) > 0 {
+			seen = chain[0].Subject.CommonName
+		}
+		return errUnsupported
+	}})
+	_, err := dialChromeTLS(context.Background(), "tcp", host, Options{})
+	if err == nil {
+		t.Fatal("want a verification error for a chain the root's constraint refuses")
+	}
+	if seen != "browserhttp test leaf" {
+		t.Fatalf("constraint was given the chain of %q, want the server's leaf (%v)", seen, err)
+	}
+
+	useEmbeddedRoots(t, bundle.Root{Certificate: ca.cert.Raw, Constraint: func([]*x509.Certificate) error { return nil }})
+	conn, err := dialChromeTLS(context.Background(), "tcp", host, Options{})
+	if err != nil {
+		t.Fatalf("chain the root's constraint accepts rejected: %v", err)
+	}
+	conn.Close()
+}
+
+// A root that does not parse is left out of the pool, the others kept.
+func TestEmbeddedRootPoolSkipsUnparseableRoot(t *testing.T) {
+	ca := newTestCA(t)
+	useEmbeddedRoots(t, bundle.Root{Certificate: []byte("not a certificate")}, bundle.Root{Certificate: ca.cert.Raw})
+	if n := len(embeddedRootPool().Subjects()); n != 1 {
+		t.Fatalf("pool has %d roots, want the one that parses", n)
+	}
+}
+
+// The embedded bundle's constraints survive the clone that ExtraRootPEM
+// makes of the base pool.
+func TestEmbeddedRootConstraintSurvivesClone(t *testing.T) {
+	ca := newTestCA(t)
+	leaf, err := x509.ParseCertificate(ca.issue(t, time.Now().Add(-time.Minute), time.Now().Add(time.Hour),
+		nil, []string{"example.com"}).Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	useEmbeddedRoots(t, bundle.Root{Certificate: ca.cert.Raw, Constraint: func([]*x509.Certificate) error { return errUnsupported }})
+	pool := embeddedRootPool().Clone()
+	pool.AppendCertsFromPEM(newTestCA(t).pemDER)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "example.com"}); err == nil {
+		t.Fatal("a cloned pool dropped the root's constraint")
 	}
 }

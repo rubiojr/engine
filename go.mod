@@ -3,7 +3,6 @@ module github.com/go-webengine/engine
 go 1.27.5
 
 require (
-	github.com/breml/rootcerts v0.3.7
 	github.com/go-gfx/gfx v0.37.0
 	github.com/go-gfx/oksvg v0.4.0
 	github.com/go-gfx/wgsl v0.4.0
@@ -18,6 +17,7 @@ require (
 	github.com/refraction-networking/utls v1.8.2
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	github.com/tetratelabs/wazero v1.12.0
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261211175646-6ecee1051c3c
 	golang.org/x/image v0.47.0
 	golang.org/x/net v0.65.0
 	rsc.io/pdf v0.1.1

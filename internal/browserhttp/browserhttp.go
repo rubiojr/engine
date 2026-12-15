@@ -4,6 +4,8 @@
 // Taken from github.com/go-browserhttp/browserhttp v0.2.0 (browserhttp.go)
 // and kept in this module so the engine's network client no longer depends
 // on that module. The upstream licence is in the LICENSE file beside this one.
+// Changed here: the embedded fallback roots come from
+// golang.org/x/crypto/x509roots/fallback/bundle, not github.com/breml/rootcerts.
 
 // Package browserhttp builds a portable, pure-Go (CGO=0) http.Client that
 // presents a real Chrome TLS fingerprint via uTLS. Many platforms (Reddit,
@@ -29,6 +31,14 @@
 //     which a cgo-free binary cannot reach), and for FROM-scratch containers
 //     that ship no OS trust store at all.
 //
+// The embedded list is the Go project's own copy of the NSS trust store,
+// golang.org/x/crypto/x509roots/fallback/bundle, with the constraints NSS
+// puts on a root (a distrust-after date) applied. Only that data package is
+// imported: its parent, x509roots/fallback, calls crypto/x509.SetFallbackRoots
+// when imported, which changes certificate verification for the whole process
+// and panics when called twice, and that is a choice for a program to make,
+// not for a library.
+//
 // Callers can append private-CA / test roots (Options.ExtraRootPEM) and, as an
 // explicit and clearly-named opt-in, disable verification entirely
 // (Options.InsecureSkipVerify) — but the default always verifies.
@@ -43,8 +53,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/breml/rootcerts/embedded"
 	utls "github.com/refraction-networking/utls"
+	"golang.org/x/crypto/x509roots/fallback/bundle"
 )
 
 // DefaultUserAgent is a current desktop-Chrome User-Agent string. Providers set
@@ -163,8 +173,8 @@ func dialChromeTLS(ctx context.Context, network, addr string, opts Options) (net
 // Trust-store seams. Overridable in tests to drive both the OS-pool and
 // embedded-fallback branches deterministically.
 var (
-	systemCertPool   = x509.SystemCertPool
-	embeddedRootsPEM = embedded.MozillaCACertificatesPEM
+	systemCertPool = x509.SystemCertPool
+	embeddedRoots  = bundle.Roots
 )
 
 // baseRootPool holds the process-wide trust store (OS pool or embedded
@@ -196,7 +206,25 @@ func loadBaseRootPool() *x509.CertPool {
 	if p, err := systemCertPool(); err == nil && p != nil && len(p.Subjects()) > 0 {
 		return p
 	}
+	return embeddedRootPool()
+}
+
+// embeddedRootPool is the embedded bundle as a pool. A root the bundle
+// constrains keeps its constraint, so a chain the constraint refuses does not
+// verify; a root that does not parse is left out, as
+// x509.CertPool.AppendCertsFromPEM leaves it out.
+func embeddedRootPool() *x509.CertPool {
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM([]byte(embeddedRootsPEM()))
+	for root := range embeddedRoots() {
+		cert, err := x509.ParseCertificate(root.Certificate)
+		if err != nil {
+			continue
+		}
+		if root.Constraint == nil {
+			pool.AddCert(cert)
+		} else {
+			pool.AddCertWithConstraint(cert, root.Constraint)
+		}
+	}
 	return pool
 }
