@@ -16,6 +16,7 @@ require (
 	github.com/go-pdfkit/pdfkit v0.21.0
 	github.com/go-pdfkit/reader v0.9.0
 	github.com/go-widgets/painter v0.16.0
+	github.com/hajimehoshi/ekuma v0.6.0-alpha.0.20261215095904-1152e75a27ca
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/image v0.47.0
