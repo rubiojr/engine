@@ -11,10 +11,10 @@ import (
 
 	"github.com/go-gfx/gfx/raster"
 	"github.com/go-gfx/gfx/resample"
-	"github.com/go-images/images"
 
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/imageops"
 	"github.com/go-webengine/engine/layout"
 	"github.com/go-widgets/painter"
 )
@@ -115,8 +115,8 @@ func paintBox(dst *image.RGBA, pp *painter.PixelPainter, box *layout.Box, f *Fon
 		// PAINT step allocates [0, y1) — but the expensive per-pixel work (colour-
 		// matrix filters, blur, composite) runs on a COPY of just [y0, y1),
 		// re-anchored to row 0. The copy (not a zero-copy reslice) is deliberate:
-		// go-images' AdjustContrast/GaussianBlur re-anchor any non-zero-origin
-		// image.RGBA to (0,0) internally (see ToRGBA/newLike), which would silently
+		// imageops' AdjustContrast/GaussianBlur re-anchor any non-zero-origin
+		// image.RGBA to (0,0) internally (see its dense), which would silently
 		// discard a shared reslice's row offset and paint the filtered result at
 		// the top of the page. Re-anchoring ourselves, up front, and tracking the
 		// offset separately through compositeGroupAt sidesteps that entirely.
@@ -1719,9 +1719,9 @@ func applyBackdropFilter(dst *image.RGBA, box *layout.Box, clip image.Rectangle)
 // copyRows returns a fresh, zero-origin image.RGBA holding a COPY of img's row
 // range [y0, y1) (full width). It deliberately copies rather than reslicing
 // img's backing array in place: a reslice would keep img's non-zero Rect.Min,
-// and go-images' AdjustContrast/GaussianBlur (used by the CSS contrast and
+// and imageops' AdjustContrast/GaussianBlur (used by the CSS contrast and
 // blur/drop-shadow filters) re-anchor any non-zero-origin image.RGBA to (0,0)
-// internally (ToRGBA/newLike) before processing it — silently discarding a
+// internally (its dense) before processing it — silently discarding a
 // reslice's row offset and making the filtered result land at the top of the
 // page instead of at the box's real position. Returning an explicitly
 // re-anchored copy up front, with the caller tracking y0 separately (see
@@ -1809,11 +1809,11 @@ func blitImage(dst *image.RGBA, src image.Image, dx, dy int, clip image.Rectangl
 // paintRotated renders box's own border-box rectangle (rectOf) to an
 // offscreen buffer, rotates the PIXELS about the box's own centre — the
 // default, and only modelled, transform-origin — by RotateDeg degrees with
-// go-images' Rotate (bilinear, growing the output to fit the rotated
+// imageops' Rotate (bilinear, growing the output to fit the rotated
 // corners, matching a real browser's own visible-overflow-during-rotation
 // behaviour), and composites the grown result back centred on the box's
 // original centre point via blitImage. See css.Style.RotateDeg's own doc
-// comment for the negated sign (CSS is clockwise-positive; go-images'
+// comment for the negated sign (CSS is clockwise-positive; imageops'
 // Rotate is counter-clockwise-positive, matching scikit-image) and for why
 // this never runs alongside filter/opacity/mask-image (paintBox's own
 // dispatch only takes this path when none of those apply).
@@ -1848,7 +1848,7 @@ func paintRotated(dst *image.RGBA, box *layout.Box, f *Fonts, imgs map[*dom.Node
 	paintBoxContent(tmp, tpp, box, f, imgs, bgImgs, clip)
 	src := image.NewRGBA(image.Rect(0, 0, bx.Dx(), bx.Dy()))
 	draw.Draw(src, src.Bounds(), tmp, bx.Min, draw.Src)
-	rotated := images.Rotate(src, -box.Style.RotateDeg, true)
+	rotated := imageops.Rotate(src, -box.Style.RotateDeg)
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
 	ox := int(math.Round(cx - float64(rotated.Rect.Dx())/2))
 	oy := int(math.Round(cy - float64(rotated.Rect.Dy())/2))
@@ -1858,8 +1858,8 @@ func paintRotated(dst *image.RGBA, box *layout.Box, f *Fonts, imgs map[*dom.Node
 // paintScaled renders box's own border-box rectangle to an offscreen buffer,
 // resizes the PIXELS by ScaleX/ScaleY about the box's own centre — the
 // default, and only modelled, transform-origin, the same as paintRotated —
-// with go-images' Resize (bilinear, matching Rotate's own choice in the same
-// dependency), and composites the result back centred on the box's original
+// with imageops' ResizeBilinear (bilinear, matching Rotate's own choice in
+// the same package), and composites the result back centred on the box's original
 // centre point via blitImage. See css.Style.HasScale's own doc comment for
 // why this never runs alongside filter/opacity/mask-image, rotate, or a
 // negative (flipping) factor.
@@ -1888,11 +1888,9 @@ func paintScaled(dst *image.RGBA, box *layout.Box, f *Fonts, imgs map[*dom.Node]
 	if h < 1 {
 		h = 1
 	}
-	// w,h are already clamped to >=1 and images.Bilinear is a valid mode
-	// constant, so Resize's only error condition (non-positive dimensions)
-	// cannot occur here — matching images.Rotate, paintRotated's own sibling
-	// call, which has no error to check at all.
-	scaled, _ := images.Resize(src, w, h, images.Bilinear)
+	// w,h are already clamped to >=1, so ResizeBilinear's only refusal
+	// (non-positive dimensions, a nil image) cannot occur here.
+	scaled := imageops.ResizeBilinear(src, w, h)
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
 	ox := int(math.Round(cx - float64(scaled.Rect.Dx())/2))
 	oy := int(math.Round(cy - float64(scaled.Rect.Dy())/2))

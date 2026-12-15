@@ -8,9 +8,9 @@ import (
 	"math"
 
 	gfxcolor "github.com/go-gfx/gfx/color"
-	"github.com/go-images/images"
 
 	"github.com/go-webengine/engine/css"
+	"github.com/go-webengine/engine/internal/imageops"
 )
 
 // applyFilters applies a CSS `filter` function chain to a group buffer (the
@@ -19,7 +19,7 @@ import (
 // substituted for a drop-shadow whose colour is currentColor.
 //
 // The heavy primitives are REUSED, not reimplemented: the Gaussian blur is
-// go-images' separable GaussianBlur (blur/drop-shadow), contrast is go-images'
+// internal/imageops' separable GaussianBlur (blur/drop-shadow), contrast is its
 // AdjustContrast, and premultiplied-alpha handling is go-gfx's colour helpers.
 // The component-transfer / colour-matrix filters (brightness, saturate,
 // grayscale, sepia, hue-rotate, invert) are the CSS Filter Effects spec
@@ -32,9 +32,9 @@ func applyFilters(src *image.RGBA, filters []css.Filter, curColor css.Color) *im
 		case css.FilterBlur:
 			img = blurFilter(img, f.Amount)
 		case css.FilterContrast:
-			// go-images AdjustContrast scales each channel about the 128 mid-point
+			// AdjustContrast scales each channel about the 128 mid-point
 			// by the factor — exactly CSS contrast(<amount>).
-			img = images.AdjustContrast(img, f.Amount)
+			img = imageops.AdjustContrast(img, f.Amount)
 		case css.FilterBrightness:
 			img = applyMatrix(img, gfxcolor.BrightnessMatrix(f.Amount))
 		case css.FilterSaturate:
@@ -77,7 +77,7 @@ func applyMatrix(src *image.RGBA, m gfxcolor.ColorMatrix) *image.RGBA {
 // blurFilter applies a Gaussian blur of standard deviation sigma to a
 // straight-alpha buffer, blurring in PREMULTIPLIED space so transparent edges do
 // not leak dark fringes. The premultiplied colour and the alpha are each blurred
-// with the same separable Gaussian (go-images GaussianBlur carries alpha through
+// with the same separable Gaussian (imageops.GaussianBlur carries alpha through
 // unchanged, so the alpha plane is blurred as a separate grayscale pass), then
 // the result is divided back out. sigma <= 0 is a no-op.
 func blurFilter(src *image.RGBA, sigma float64) *image.RGBA {
@@ -87,14 +87,14 @@ func blurFilter(src *image.RGBA, sigma float64) *image.RGBA {
 	// Premultiplied colour, blurred (alpha rides along unchanged, discarded).
 	pm := image.NewRGBA(src.Rect)
 	copy(pm.Pix, gfxcolor.Premultiply(src.Pix))
-	bColor, _ := images.GaussianBlur(pm, sigma) // err only for sigma<=0, guarded above
+	bColor := imageops.GaussianBlur(pm, sigma)
 	// Alpha plane as grayscale, blurred with the same kernel.
 	alpha := image.NewRGBA(src.Rect)
 	for i := 0; i < len(src.Pix); i += 4 {
 		a := src.Pix[i+3]
 		alpha.Pix[i], alpha.Pix[i+1], alpha.Pix[i+2], alpha.Pix[i+3] = a, a, a, 255
 	}
-	bAlpha, _ := images.GaussianBlur(alpha, sigma)
+	bAlpha := imageops.GaussianBlur(alpha, sigma)
 	// Recombine premultiplied colour with blurred alpha, then unpremultiply.
 	out := image.NewRGBA(src.Rect)
 	for i := 0; i < len(out.Pix); i += 4 {
@@ -124,7 +124,7 @@ func dropShadowFilter(src *image.RGBA, f css.Filter, curColor css.Color) *image.
 		mask.Pix[i], mask.Pix[i+1], mask.Pix[i+2], mask.Pix[i+3] = a, a, a, 255
 	}
 	if sigma := f.Blur / 2; sigma > 0 {
-		mask, _ = images.GaussianBlur(mask, sigma)
+		mask = imageops.GaussianBlur(mask, sigma)
 	}
 	ox := int(math.Round(f.OffsetX))
 	oy := int(math.Round(f.OffsetY))

@@ -59,7 +59,7 @@ Outputs (paths are relative to the working directory, defaults shown):
 Both engines produce a **full-page** screenshot at 1024px width, device-scale 1.
 Because the two engines lay pages out differently they reach different total
 heights, so metrics are computed over the **common top-left region** (min width ×
-min height). `metrics` (pure Go, std-lib + go-images) then computes:
+min height). `metrics` (pure Go, std-lib + x/image) then computes:
 
 - **SSIM** — windowed (8px window, step 4) over the Rec.601 luminance plane, mean
   over all windows, standard 8-bit constants `C1=(0.01·255)²`, `C2=(0.03·255)²`.

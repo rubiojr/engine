@@ -138,7 +138,7 @@ func TestScaleDoesNotCombineWithOpacity(t *testing.T) {
 }
 
 // TestScaleZeroCollapsesWithoutCrashing covers the degenerate `scale(0)`
-// case: go-images' Resize is never asked for a non-positive dimension
+// case: imageops' ResizeBilinear is never asked for a non-positive dimension
 // (clamped to a minimum of 1px), so the render completes rather than
 // erroring or crashing — a real browser's own `scale(0)` makes an element
 // effectively invisible, which a 1x1 pixel is visually indistinguishable

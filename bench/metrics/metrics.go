@@ -5,17 +5,15 @@
 // webengine-vs-Chromium comparison harness: windowed SSIM over luminance, a
 // pixel-diff percentage, and a diff heat-map / side-by-side montage builder.
 //
-// It depends only on the standard library, golang.org/x/image (for montage
-// labels) and github.com/go-images/images (grayscale/resize/crop), so it never
-// touches the CGO=0 engine module's dependency surface beyond what the engine
-// already uses.
+// It depends only on the standard library and golang.org/x/image (for montage
+// labels), so it never touches the CGO=0 engine module's dependency surface
+// beyond what the engine already uses.
 package metrics
 
 import (
 	"image"
 	"image/color"
 
-	goimages "github.com/go-images/images"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
@@ -25,8 +23,8 @@ import (
 // their widths and heights). Real renderers produce different full-page heights;
 // comparing the overlapping region is the honest, well-defined thing to do.
 func CommonRegion(a, b image.Image) (*image.RGBA, *image.RGBA) {
-	ra := goimages.ToRGBA(a)
-	rb := goimages.ToRGBA(b)
+	ra := toRGBA(a)
+	rb := toRGBA(b)
 	w := min(ra.Bounds().Dx(), rb.Bounds().Dx())
 	h := min(ra.Bounds().Dy(), rb.Bounds().Dy())
 	if w < 1 {
@@ -35,9 +33,44 @@ func CommonRegion(a, b image.Image) (*image.RGBA, *image.RGBA) {
 	if h < 1 {
 		h = 1
 	}
-	ca, _ := goimages.Crop(ra, image.Rect(0, 0, w, h))
-	cb, _ := goimages.Crop(rb, image.Rect(0, 0, w, h))
-	return ca, cb
+	return crop(ra, image.Rect(0, 0, w, h)), crop(rb, image.Rect(0, 0, w, h))
+}
+
+// toRGBA returns img as an *image.RGBA whose bounds start at the origin: img
+// itself when it already is one, a copy of its pixels otherwise.
+func toRGBA(img image.Image) *image.RGBA {
+	if rgba, ok := img.(*image.RGBA); ok && rgba.Rect.Min.X == 0 && rgba.Rect.Min.Y == 0 {
+		return rgba
+	}
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			i := dst.PixOffset(x, y)
+			dst.Pix[i] = uint8(r >> 8)
+			dst.Pix[i+1] = uint8(g >> 8)
+			dst.Pix[i+2] = uint8(bl >> 8)
+			dst.Pix[i+3] = uint8(a >> 8)
+		}
+	}
+	return dst
+}
+
+// crop returns the region r of img (r relative to img's top-left corner) as a
+// new image whose bounds start at the origin, or nil when r is empty or
+// reaches outside img.
+func crop(img *image.RGBA, r image.Rectangle) *image.RGBA {
+	b := img.Bounds()
+	if r.Empty() || r.Min.X < 0 || r.Min.Y < 0 || r.Max.X > b.Dx() || r.Max.Y > b.Dy() {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	for y := 0; y < r.Dy(); y++ {
+		so := img.PixOffset(b.Min.X+r.Min.X, b.Min.Y+r.Min.Y+y)
+		copy(dst.Pix[y*dst.Stride:(y+1)*dst.Stride], img.Pix[so:so+r.Dx()*4])
+	}
+	return dst
 }
 
 // CapHeight crops img to at most maxH rows from the top (maxH<=0 leaves it
@@ -47,21 +80,29 @@ func CapHeight(img *image.RGBA, maxH int) *image.RGBA {
 	if maxH <= 0 || img.Bounds().Dy() <= maxH {
 		return img
 	}
-	c, _ := goimages.Crop(img, image.Rect(0, 0, img.Bounds().Dx(), maxH))
-	return c
+	return crop(img, image.Rect(0, 0, img.Bounds().Dx(), maxH))
 }
 
 // luma extracts the per-pixel luminance plane (0..255 float64) from an RGBA
-// image using go-images' grayscale (Rec.601 weights), reading the red channel
-// of the grayscale result (R==G==B there).
+// image: the Rec.601 weighting of its R, G and B bytes, rounded half up to a
+// whole level as an 8-bit grayscale image would hold it.
 func luma(img *image.RGBA) ([]float64, int, int) {
-	g := goimages.Grayscale(img)
-	w, h := g.Bounds().Dx(), g.Bounds().Dy()
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	out := make([]float64, w*h)
 	for y := 0; y < h; y++ {
-		row := g.PixOffset(g.Bounds().Min.X, g.Bounds().Min.Y+y)
+		row := img.PixOffset(img.Bounds().Min.X, img.Bounds().Min.Y+y)
 		for x := 0; x < w; x++ {
-			out[y*w+x] = float64(g.Pix[row+x*4])
+			p := img.Pix[row+x*4:]
+			v := 0.299*float64(p[0]) + 0.587*float64(p[1]) + 0.114*float64(p[2])
+			switch {
+			case v <= 0:
+				v = 0
+			case v >= 255:
+				v = 255
+			default:
+				v = float64(uint8(v + 0.5))
+			}
+			out[y*w+x] = v
 		}
 	}
 	return out, w, h

@@ -9,7 +9,6 @@ replace github.com/go-webengine/engine => ..
 require (
 	github.com/chromedp/cdproto v0.160.12
 	github.com/chromedp/chromedp v0.21.0
-	github.com/go-images/images v0.1.1-0.20261026203936-4ac989d310a1
 	github.com/go-webengine/engine v0.0.0-00010101000000-000000000000
 	golang.org/x/image v0.47.0
 )
@@ -21,10 +20,7 @@ require (
 	github.com/go-gfx/gfx v0.37.0 // indirect
 	github.com/go-gfx/oksvg v0.4.0 // indirect
 	github.com/go-gfx/wgsl v0.4.0 // indirect
-	github.com/go-images/gif v0.2.0 // indirect
-	github.com/go-images/jpeg v0.3.0 // indirect
 	github.com/go-images/jpeg2000 v0.14.0 // indirect
-	github.com/go-images/png v0.2.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
 	github.com/go-macos/metal v0.8.0 // indirect
 	github.com/go-macos/objc v0.12.0 // indirect

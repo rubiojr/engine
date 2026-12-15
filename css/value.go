@@ -1040,7 +1040,7 @@ type Style struct {
 	//
 	// RotateDeg (`rotate()`/`rotatez()`, see parseTransformRotate) is the
 	// angle in degrees to rotate the element's own border-box rectangle by,
-	// clockwise for a positive value — CSS's own convention. go-images'
+	// clockwise for a positive value — CSS's own convention. internal/imageops'
 	// own Rotate is the OPPOSITE sign convention (its own doc comment:
 	// "rotated by angle degrees counter-clockwise", matching scikit-image),
 	// so paint.paintRotated negates the angle it passes in; get this backward
@@ -1051,7 +1051,7 @@ type Style struct {
 	// discovered after the fact. Unlike translate, this DOES need real
 	// coordinate-transform machinery: paint.paintRotated renders the box's
 	// own border-box rectangle to an offscreen buffer and rotates the
-	// PIXELS with go-images' Rotate (bilinear, growing the buffer to fit the
+	// PIXELS with imageops' Rotate (bilinear, growing the buffer to fit the
 	// rotated corners), rather than transforming any drawing coordinates —
 	// so it does not compose with `filter`/opacity/`mask-image` on the same
 	// element (paintBox only takes this path when none of those apply): no
@@ -1115,8 +1115,8 @@ type Style struct {
 	//
 	// Painted by paint.paintScaled, the same offscreen-buffer shape as
 	// paintRotated: render the box's own border-box rectangle, resize the
-	// PIXELS (go-images' Resize, bilinear — matching Rotate's own choice in
-	// the same dependency), and composite back centred on the box's
+	// PIXELS (imageops' ResizeBilinear — matching Rotate's own choice in
+	// the same package), and composite back centred on the box's
 	// original centre (the default, and only modelled, transform-origin).
 	// Scoped to scale ALONE, the same reason rotate is: no confirmed real
 	// trigger combines it with filter/opacity/mask-image on the same

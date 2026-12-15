@@ -61,7 +61,7 @@ func TestBrightnessFilterAnalytic(t *testing.T) {
 
 func TestContrastFilterAnalytic(t *testing.T) {
 	in := solid(3, 3, css.Color{R: 200, G: 100, B: 50, A: 255})
-	// contrast(2): (v-128)*2+128 → 200→255, 100→72, 50→-28→0. (reuses go-images)
+	// contrast(2): (v-128)*2+128 → 200→255, 100→72, 50→-28→0. (internal/imageops)
 	out := applyFilters(in, one(css.Filter{Kind: css.FilterContrast, Amount: 2}), css.Color{})
 	assertPixel(t, out, 1, 1, 255, 72, 0, 255, 0)
 	// contrast(1) is identity.

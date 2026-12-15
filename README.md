@@ -212,7 +212,7 @@ Fetch (internal/browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css
      →  JavaScript (js: ekuma + real DOM + fetch/XHR)
      →  Layout: block · inline · float · flex · grid · table · position (layout)
      ⟲   settle loop: JS reads laid-out metrics → re-cascade + re-layout to a bounded fixpoint
-     →  Paint: AA text/SVG/gradients/shadows (paint) + backgrounds (go-widgets/painter) + images (go-images)
+     →  Paint: AA text/SVG/gradients/shadows (paint) + backgrounds (go-widgets/painter) + images (go-gfx)
      →  image.RGBA  →  PNG (+ optional link hit-map)
 ```
 
