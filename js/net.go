@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"golang.org/x/net/html/charset"
 )
 
@@ -167,21 +167,21 @@ func (r *httpResult) text() string {
 }
 
 // installNet wires the real fetch/XMLHttpRequest/Headers/MessageChannel surface.
-func (b *binder) installNet(g *goja.Object) {
-	g.Set("fetch", func(call goja.FunctionCall) goja.Value { return b.fetch(call) })
-	g.Set("XMLHttpRequest", func(call goja.ConstructorCall) *goja.Object { return b.newXHR() })
-	g.Set("Headers", func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) installNet(g *jsvm.Object) {
+	g.Set("fetch", func(call jsvm.FunctionCall) jsvm.Value { return b.fetch(call) })
+	g.Set("XMLHttpRequest", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newXHR() })
+	g.Set("Headers", func(call jsvm.ConstructorCall) *jsvm.Object {
 		return b.newHeaders(headerMapFromArg(b.vm, call.Argument(0)))
 	})
 	g.Set("Request", b.newRequest)
-	if ctor, ok := g.Get("Request").(*goja.Object); ok {
-		b.requestProto, _ = ctor.Get("prototype").(*goja.Object)
+	if ctor, ok := g.Get("Request").(*jsvm.Object); ok {
+		b.requestProto, _ = ctor.Get("prototype").(*jsvm.Object)
 	}
-	g.Set("MessageChannel", func(call goja.ConstructorCall) *goja.Object { return b.newMessageChannel() })
-	g.Set("Response", func(call goja.ConstructorCall) *goja.Object {
+	g.Set("MessageChannel", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newMessageChannel() })
+	g.Set("Response", func(call jsvm.ConstructorCall) *jsvm.Object {
 		return b.newResponseFromInit(call)
 	})
-	g.Set("AbortController", func(call goja.ConstructorCall) *goja.Object { return b.newAbortController() })
+	g.Set("AbortController", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newAbortController() })
 	b.installAbortSignalStatics(g)
 }
 
@@ -193,9 +193,9 @@ func (b *binder) installNet(g *goja.Object) {
 // own worker-side probe) seeing a real constructor instead of a
 // ReferenceError, rather than any real code here constructing a mock
 // Response itself.
-func (b *binder) newResponseFromInit(call goja.ConstructorCall) *goja.Object {
+func (b *binder) newResponseFromInit(call jsvm.ConstructorCall) *jsvm.Object {
 	var raw []byte
-	if bodyArg := call.Argument(0); bodyArg != nil && !goja.IsUndefined(bodyArg) && !goja.IsNull(bodyArg) {
+	if bodyArg := call.Argument(0); bodyArg != nil && !jsvm.IsUndefined(bodyArg) && !jsvm.IsNull(bodyArg) {
 		if bs, ok := b.bufferSourceBytes(bodyArg); ok {
 			raw = bs
 		} else {
@@ -205,11 +205,11 @@ func (b *binder) newResponseFromInit(call goja.ConstructorCall) *goja.Object {
 	status := 200
 	statusText := ""
 	hdr := http.Header{}
-	if initObj, ok := call.Argument(1).(*goja.Object); ok {
-		if s := initObj.Get("status"); s != nil && !goja.IsUndefined(s) {
+	if initObj, ok := call.Argument(1).(*jsvm.Object); ok {
+		if s := initObj.Get("status"); s != nil && !jsvm.IsUndefined(s) {
 			status = int(s.ToInteger())
 		}
-		if st := initObj.Get("statusText"); st != nil && !goja.IsUndefined(st) {
+		if st := initObj.Get("statusText"); st != nil && !jsvm.IsUndefined(st) {
 			statusText = st.String()
 		}
 		for k, v := range headerMapFromArg(b.vm, initObj.Get("headers")) {
@@ -221,8 +221,8 @@ func (b *binder) newResponseFromInit(call goja.ConstructorCall) *goja.Object {
 
 // fetch performs a bounded request through e.Client and returns a real Promise
 // that settles synchronously (the IO happens inline); .then/.catch reactions run
-// via goja's job queue as the call stack unwinds.
-func (b *binder) fetch(call goja.FunctionCall) goja.Value {
+// via the VM's job queue as the call stack unwinds.
+func (b *binder) fetch(call jsvm.FunctionCall) jsvm.Value {
 	url, method, headers, body, signal := b.fetchRequest(call.Argument(0), call.Argument(1))
 
 	promise, resolve, reject := b.vm.NewPromise()
@@ -247,7 +247,7 @@ func (b *binder) fetch(call goja.FunctionCall) goja.Value {
 
 // newResponse builds a Response object over an httpResult. text()/json() return
 // already-resolved promises because the body is fully read.
-func (b *binder) newResponse(r *httpResult) *goja.Object {
+func (b *binder) newResponse(r *httpResult) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("ok", r.status >= 200 && r.status < 300)
 	o.Set("status", r.status)
@@ -258,25 +258,25 @@ func (b *binder) newResponse(r *httpResult) *goja.Object {
 	o.Set("bodyUsed", false)
 	o.Set("headers", b.newHeaders(httpHeaderMap(r.headers)))
 	text := r.text()
-	o.Set("text", func(goja.FunctionCall) goja.Value { return b.resolved(b.vm.ToValue(text)) })
-	o.Set("json", func(goja.FunctionCall) goja.Value {
+	o.Set("text", func(jsvm.FunctionCall) jsvm.Value { return b.resolved(b.vm.ToValue(text)) })
+	o.Set("json", func(jsvm.FunctionCall) jsvm.Value {
 		v, err := b.jsonParse(text)
 		if err != nil {
 			return b.rejected(b.vm.NewTypeError("invalid json: " + err.Error()))
 		}
 		return b.resolved(v)
 	})
-	o.Set("arrayBuffer", func(goja.FunctionCall) goja.Value {
+	o.Set("arrayBuffer", func(jsvm.FunctionCall) jsvm.Value {
 		return b.resolved(b.vm.ToValue(b.vm.NewArrayBuffer(append([]byte(nil), r.raw...))))
 	})
-	o.Set("blob", func(goja.FunctionCall) goja.Value { return b.resolved(b.vm.ToValue(text)) })
-	o.Set("clone", func(goja.FunctionCall) goja.Value { return b.newResponse(r) })
+	o.Set("blob", func(jsvm.FunctionCall) jsvm.Value { return b.resolved(b.vm.ToValue(text)) })
+	o.Set("clone", func(jsvm.FunctionCall) jsvm.Value { return b.newResponse(r) })
 	return o
 }
 
 // newHeaders builds a Headers object with case-insensitive access. Incoming keys
 // are normalised to lower case so header names collide case-insensitively.
-func (b *binder) newHeaders(src map[string]string) *goja.Object {
+func (b *binder) newHeaders(src map[string]string) *jsvm.Object {
 	m := make(map[string]string, len(src))
 	for k, v := range src {
 		m[strings.ToLower(k)] = v
@@ -298,21 +298,21 @@ func (b *binder) newHeaders(src map[string]string) *goja.Object {
 		return keys
 	}
 	o := b.vm.NewObject()
-	o.Set("get", func(call goja.FunctionCall) goja.Value {
+	o.Set("get", func(call jsvm.FunctionCall) jsvm.Value {
 		if v, ok := m[strings.ToLower(call.Argument(0).String())]; ok {
 			return b.vm.ToValue(v)
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("has", func(call goja.FunctionCall) goja.Value {
+	o.Set("has", func(call jsvm.FunctionCall) jsvm.Value {
 		_, ok := m[strings.ToLower(call.Argument(0).String())]
 		return b.vm.ToValue(ok)
 	})
-	o.Set("set", func(call goja.FunctionCall) goja.Value {
+	o.Set("set", func(call jsvm.FunctionCall) jsvm.Value {
 		m[strings.ToLower(call.Argument(0).String())] = call.Argument(1).String()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("append", func(call goja.FunctionCall) goja.Value {
+	o.Set("append", func(call jsvm.FunctionCall) jsvm.Value {
 		k := strings.ToLower(call.Argument(0).String())
 		v := call.Argument(1).String()
 		if old, ok := m[k]; ok {
@@ -320,19 +320,19 @@ func (b *binder) newHeaders(src map[string]string) *goja.Object {
 		} else {
 			m[k] = v
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("delete", func(call goja.FunctionCall) goja.Value {
+	o.Set("delete", func(call jsvm.FunctionCall) jsvm.Value {
 		delete(m, strings.ToLower(call.Argument(0).String()))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("forEach", func(call goja.FunctionCall) goja.Value {
-		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
+	o.Set("forEach", func(call jsvm.FunctionCall) jsvm.Value {
+		if fn, ok := jsvm.AssertFunction(call.Argument(0)); ok {
 			for _, k := range sortedKeys() {
-				b.callSafely(fn, goja.Undefined(), b.vm.ToValue(m[k]), b.vm.ToValue(k))
+				b.callSafely(fn, jsvm.Undefined(), b.vm.ToValue(m[k]), b.vm.ToValue(k))
 			}
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	// entries()/keys()/values() (Fetch §5.2's own pair-iterable, iterated
 	// sorted-and-combined — confirmed directly needed by go-wasmcontainers:
@@ -342,32 +342,32 @@ func (b *binder) newHeaders(src map[string]string) *goja.Object {
 	// returns a FRESH iterator over a snapshot of the CURRENT keys/values
 	// at call time — matching the spec's own "a new Headers Iterator" per
 	// call, not a live view that would see a later append/delete.
-	entriesFn := func(goja.FunctionCall) goja.Value {
+	entriesFn := func(jsvm.FunctionCall) jsvm.Value {
 		keys := sortedKeys()
-		pairs := make([]goja.Value, len(keys))
+		pairs := make([]jsvm.Value, len(keys))
 		for i, k := range keys {
 			pairs[i] = b.vm.NewArray(k, m[k])
 		}
 		return b.newArrayIterator(pairs)
 	}
 	o.Set("entries", entriesFn)
-	o.Set("keys", func(goja.FunctionCall) goja.Value {
+	o.Set("keys", func(jsvm.FunctionCall) jsvm.Value {
 		keys := sortedKeys()
-		vals := make([]goja.Value, len(keys))
+		vals := make([]jsvm.Value, len(keys))
 		for i, k := range keys {
 			vals[i] = b.vm.ToValue(k)
 		}
 		return b.newArrayIterator(vals)
 	})
-	o.Set("values", func(goja.FunctionCall) goja.Value {
+	o.Set("values", func(jsvm.FunctionCall) jsvm.Value {
 		keys := sortedKeys()
-		vals := make([]goja.Value, len(keys))
+		vals := make([]jsvm.Value, len(keys))
 		for i, k := range keys {
 			vals[i] = b.vm.ToValue(m[k])
 		}
 		return b.newArrayIterator(vals)
 	})
-	_ = o.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(entriesFn), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymIterator, b.vm.ToValue(entriesFn), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 	return o
 }
 
@@ -379,14 +379,14 @@ func (b *binder) newHeaders(src map[string]string) *goja.Object {
 // iterator object returned by entries()/keys()/values() does, so
 // `for (const x of headers.entries())` works too, not just a bare
 // `.next()` call.
-func (b *binder) newArrayIterator(values []goja.Value) *goja.Object {
+func (b *binder) newArrayIterator(values []jsvm.Value) *jsvm.Object {
 	i := 0
 	it := b.vm.NewObject()
-	it.Set("next", func(goja.FunctionCall) goja.Value {
+	it.Set("next", func(jsvm.FunctionCall) jsvm.Value {
 		res := b.vm.NewObject()
 		if i >= len(values) {
 			res.Set("done", true)
-			res.Set("value", goja.Undefined())
+			res.Set("value", jsvm.Undefined())
 		} else {
 			res.Set("done", false)
 			res.Set("value", values[i])
@@ -394,50 +394,50 @@ func (b *binder) newArrayIterator(values []goja.Value) *goja.Object {
 		}
 		return res
 	})
-	_ = it.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(func(goja.FunctionCall) goja.Value { return it }), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	_ = it.DefineDataPropertySymbol(jsvm.SymIterator, b.vm.ToValue(func(jsvm.FunctionCall) jsvm.Value { return it }), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 	return it
 }
 
 // resolved / rejected build already-settled promises.
-func (b *binder) resolved(v goja.Value) goja.Value {
+func (b *binder) resolved(v jsvm.Value) jsvm.Value {
 	p, resolve, _ := b.vm.NewPromise()
 	_ = resolve(v)
 	return b.vm.ToValue(p)
 }
 
-func (b *binder) rejected(v goja.Value) goja.Value {
+func (b *binder) rejected(v jsvm.Value) jsvm.Value {
 	p, _, reject := b.vm.NewPromise()
 	_ = reject(v)
 	return b.vm.ToValue(p)
 }
 
 // jsonParse runs the runtime's JSON.parse on s.
-func (b *binder) jsonParse(s string) (goja.Value, error) {
-	jsonObj, ok := b.vm.GlobalObject().Get("JSON").(*goja.Object)
+func (b *binder) jsonParse(s string) (jsvm.Value, error) {
+	jsonObj, ok := b.vm.GlobalObject().Get("JSON").(*jsvm.Object)
 	if !ok {
 		return nil, errString("no JSON global")
 	}
-	parse, ok := goja.AssertFunction(jsonObj.Get("parse"))
+	parse, ok := jsvm.AssertFunction(jsonObj.Get("parse"))
 	if !ok {
 		return nil, errString("no JSON.parse")
 	}
-	return parse(goja.Undefined(), b.vm.ToValue(s))
+	return parse(jsvm.Undefined(), b.vm.ToValue(s))
 }
 
 // newXHR builds a working XMLHttpRequest backed by e.Client. Synchronous sends
 // complete inline; asynchronous sends complete inline too but deliver their
 // readystatechange/load callbacks via the bounded timer drain, keeping ordering
 // deterministic.
-func (b *binder) newXHR() *goja.Object {
+func (b *binder) newXHR() *jsvm.Object {
 	o := b.vm.NewObject()
 	st := &xhrState{method: "GET", async: true, reqHeaders: map[string]string{}}
 
-	b.accessor(o, "readyState", func() goja.Value { return b.vm.ToValue(st.readyState) }, nil)
-	b.accessor(o, "status", func() goja.Value { return b.vm.ToValue(st.status) }, nil)
-	b.accessor(o, "statusText", func() goja.Value { return b.vm.ToValue(st.statusText) }, nil)
-	b.accessor(o, "responseText", func() goja.Value { return b.vm.ToValue(st.responseText) }, nil)
-	b.accessor(o, "responseURL", func() goja.Value { return b.vm.ToValue(st.responseURL) }, nil)
-	b.accessor(o, "response", func() goja.Value {
+	b.accessor(o, "readyState", func() jsvm.Value { return b.vm.ToValue(st.readyState) }, nil)
+	b.accessor(o, "status", func() jsvm.Value { return b.vm.ToValue(st.status) }, nil)
+	b.accessor(o, "statusText", func() jsvm.Value { return b.vm.ToValue(st.statusText) }, nil)
+	b.accessor(o, "responseText", func() jsvm.Value { return b.vm.ToValue(st.responseText) }, nil)
+	b.accessor(o, "responseURL", func() jsvm.Value { return b.vm.ToValue(st.responseURL) }, nil)
+	b.accessor(o, "response", func() jsvm.Value {
 		if st.responseType == "json" && st.responseText != "" {
 			if v, err := b.jsonParse(st.responseText); err == nil {
 				return v
@@ -446,32 +446,32 @@ func (b *binder) newXHR() *goja.Object {
 		return b.vm.ToValue(st.responseText)
 	}, nil)
 	b.accessor(o, "responseType",
-		func() goja.Value { return b.vm.ToValue(st.responseType) },
-		func(v goja.Value) { st.responseType = v.String() })
+		func() jsvm.Value { return b.vm.ToValue(st.responseType) },
+		func(v jsvm.Value) { st.responseType = v.String() })
 	b.accessor(o, "onreadystatechange",
-		func() goja.Value { return orUndefined(st.onReadyStateChange) },
-		func(v goja.Value) { st.onReadyStateChange = v })
-	b.accessor(o, "onload", func() goja.Value { return orUndefined(st.onLoad) }, func(v goja.Value) { st.onLoad = v })
-	b.accessor(o, "onerror", func() goja.Value { return orUndefined(st.onError) }, func(v goja.Value) { st.onError = v })
-	b.accessor(o, "timeout", func() goja.Value { return b.vm.ToValue(0) }, func(goja.Value) {})
-	b.accessor(o, "withCredentials", func() goja.Value { return b.vm.ToValue(false) }, func(goja.Value) {})
+		func() jsvm.Value { return orUndefined(st.onReadyStateChange) },
+		func(v jsvm.Value) { st.onReadyStateChange = v })
+	b.accessor(o, "onload", func() jsvm.Value { return orUndefined(st.onLoad) }, func(v jsvm.Value) { st.onLoad = v })
+	b.accessor(o, "onerror", func() jsvm.Value { return orUndefined(st.onError) }, func(v jsvm.Value) { st.onError = v })
+	b.accessor(o, "timeout", func() jsvm.Value { return b.vm.ToValue(0) }, func(jsvm.Value) {})
+	b.accessor(o, "withCredentials", func() jsvm.Value { return b.vm.ToValue(false) }, func(jsvm.Value) {})
 
-	o.Set("open", func(call goja.FunctionCall) goja.Value {
+	o.Set("open", func(call jsvm.FunctionCall) jsvm.Value {
 		st.method = call.Argument(0).String()
 		st.url = call.Argument(1).String()
 		if len(call.Arguments) >= 3 {
 			st.async = call.Argument(2).ToBoolean()
 		}
 		b.setXHRReady(o, st, 1) // OPENED
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("setRequestHeader", func(call goja.FunctionCall) goja.Value {
+	o.Set("setRequestHeader", func(call jsvm.FunctionCall) jsvm.Value {
 		st.reqHeaders[call.Argument(0).String()] = call.Argument(1).String()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("send", func(call goja.FunctionCall) goja.Value {
+	o.Set("send", func(call jsvm.FunctionCall) jsvm.Value {
 		body := ""
-		if a := call.Argument(0); !goja.IsUndefined(a) && !goja.IsNull(a) {
+		if a := call.Argument(0); !jsvm.IsUndefined(a) && !jsvm.IsNull(a) {
 			body = a.String()
 		}
 		res, err := b.doRequest(st.method, st.url, st.reqHeaders, body)
@@ -492,22 +492,22 @@ func (b *binder) newXHR() *goja.Object {
 		}
 		if st.async {
 			// Deliver callbacks on the event loop, not inline.
-			b.jobs = append(b.jobs, timerJob{fn: b.wrapJob(complete), self: goja.Undefined()})
+			b.jobs = append(b.jobs, timerJob{fn: b.wrapJob(complete), self: jsvm.Undefined()})
 		} else {
 			complete()
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("abort", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("getResponseHeader", func(call goja.FunctionCall) goja.Value { return goja.Null() })
-	o.Set("getAllResponseHeaders", func(goja.FunctionCall) goja.Value { return b.vm.ToValue("") })
-	o.Set("overrideMimeType", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("abort", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("getResponseHeader", func(call jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
+	o.Set("getAllResponseHeaders", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue("") })
+	o.Set("overrideMimeType", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		st.listeners = append(st.listeners, xhrListener{typ: call.Argument(0).String(), fn: call.Argument(1)})
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeEventListener", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("dispatchEvent", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
+	o.Set("removeEventListener", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("dispatchEvent", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
 	return o
 }
 
@@ -522,28 +522,28 @@ type xhrState struct {
 	responseText       string
 	responseURL        string
 	responseType       string
-	onReadyStateChange goja.Value
-	onLoad             goja.Value
-	onError            goja.Value
+	onReadyStateChange jsvm.Value
+	onLoad             jsvm.Value
+	onError            jsvm.Value
 	listeners          []xhrListener
 }
 
 type xhrListener struct {
 	typ string
-	fn  goja.Value
+	fn  jsvm.Value
 }
 
 // setXHRReady updates readyState and fires the change synchronously.
-func (b *binder) setXHRReady(o *goja.Object, st *xhrState, state int) {
+func (b *binder) setXHRReady(o *jsvm.Object, st *xhrState, state int) {
 	st.readyState = state
 	b.fireXHR(o, st, "readystatechange")
 }
 
 // fireXHR invokes the on<type> property handler plus any matching listeners.
-func (b *binder) fireXHR(o *goja.Object, st *xhrState, typ string) {
+func (b *binder) fireXHR(o *jsvm.Object, st *xhrState, typ string) {
 	ev := b.newEvent(typ)
 	ev.Set("target", o)
-	var direct goja.Value
+	var direct jsvm.Value
 	switch typ {
 	case "readystatechange":
 		direct = st.onReadyStateChange
@@ -564,11 +564,11 @@ func (b *binder) fireXHR(o *goja.Object, st *xhrState, typ string) {
 	}
 }
 
-// wrapJob adapts a Go closure into a goja.Callable for the timer queue.
-func (b *binder) wrapJob(fn func()) goja.Callable {
-	return func(this goja.Value, args ...goja.Value) (goja.Value, error) {
+// wrapJob adapts a Go closure into a jsvm.Callable for the timer queue.
+func (b *binder) wrapJob(fn func()) jsvm.Callable {
+	return func(this jsvm.Value, args ...jsvm.Value) (jsvm.Value, error) {
 		fn()
-		return goja.Undefined(), nil
+		return jsvm.Undefined(), nil
 	}
 }
 
@@ -576,7 +576,7 @@ func (b *binder) wrapJob(fn func()) goja.Callable {
 // payloads to the peer port's onmessage via the bounded event loop. React's
 // scheduler relies on this; without it React falls back to setTimeout, but the
 // channel keeps its scheduling faithful and bounded.
-func (b *binder) newMessageChannel() *goja.Object {
+func (b *binder) newMessageChannel() *jsvm.Object {
 	ch := b.vm.NewObject()
 	p1 := b.vm.NewObject()
 	p2 := b.vm.NewObject()
@@ -588,8 +588,8 @@ func (b *binder) newMessageChannel() *goja.Object {
 }
 
 // wirePort makes src.postMessage schedule delivery to dst's message handlers.
-func (b *binder) wirePort(src, dst *goja.Object) {
-	src.Set("postMessage", func(call goja.FunctionCall) goja.Value {
+func (b *binder) wirePort(src, dst *jsvm.Object) {
+	src.Set("postMessage", func(call jsvm.FunctionCall) jsvm.Value {
 		data := call.Argument(0)
 		b.jobs = append(b.jobs, timerJob{fn: b.wrapJob(func() {
 			ev := b.newEvent("message")
@@ -598,19 +598,19 @@ func (b *binder) wirePort(src, dst *goja.Object) {
 			if fn := b.handlerFunc(dst.Get("onmessage")); fn != nil {
 				b.callSafely(fn, dst, ev)
 			}
-		}), self: goja.Undefined()})
-		return goja.Undefined()
+		}), self: jsvm.Undefined()})
+		return jsvm.Undefined()
 	})
-	src.Set("onmessage", goja.Null())
-	src.Set("start", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	src.Set("close", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	src.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+	src.Set("onmessage", jsvm.Null())
+	src.Set("start", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	src.Set("close", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	src.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() == "message" {
 			src.Set("onmessage", call.Argument(1))
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	src.Set("removeEventListener", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	src.Set("removeEventListener", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 }
 
 // --- helpers -----------------------------------------------------------------
@@ -620,17 +620,17 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-func orUndefined(v goja.Value) goja.Value {
+func orUndefined(v jsvm.Value) jsvm.Value {
 	if v == nil {
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 	return v
 }
 
 // fetchURL extracts the URL from a fetch resource argument (string or Request).
-func fetchURL(v goja.Value) string {
-	if obj, ok := v.(*goja.Object); ok {
-		if u := obj.Get("url"); u != nil && !goja.IsUndefined(u) {
+func fetchURL(v jsvm.Value) string {
+	if obj, ok := v.(*jsvm.Object); ok {
+		if u := obj.Get("url"); u != nil && !jsvm.IsUndefined(u) {
 			return u.String()
 		}
 	}
@@ -638,16 +638,16 @@ func fetchURL(v goja.Value) string {
 }
 
 // requestInit extracts method/headers/body from a fetch init object.
-func requestInit(vm *goja.Runtime, v goja.Value) (method string, headers map[string]string, body string) {
+func requestInit(vm *jsvm.Runtime, v jsvm.Value) (method string, headers map[string]string, body string) {
 	method, headers, body = "GET", map[string]string{}, ""
-	obj, ok := v.(*goja.Object)
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return
 	}
-	if m := obj.Get("method"); m != nil && !goja.IsUndefined(m) {
+	if m := obj.Get("method"); m != nil && !jsvm.IsUndefined(m) {
 		method = m.String()
 	}
-	if bd := obj.Get("body"); bd != nil && !goja.IsUndefined(bd) && !goja.IsNull(bd) {
+	if bd := obj.Get("body"); bd != nil && !jsvm.IsUndefined(bd) && !jsvm.IsNull(bd) {
 		body = bd.String()
 	}
 	for k, v := range headerMapFromArg(vm, obj.Get("headers")) {
@@ -659,11 +659,11 @@ func requestInit(vm *goja.Runtime, v goja.Value) (method string, headers map[str
 // headerMapFromArg reads a headers argument (a plain object or a Headers-like
 // object) into a name->value map. vm is needed only to wrap the Go callback
 // passed to a Headers-like object's own "forEach" below — AssertFunction's
-// result is invoked with goja.Value arguments, never Go ones, so the
-// callback itself must be a goja.Value too.
-func headerMapFromArg(vm *goja.Runtime, v goja.Value) map[string]string {
+// result is invoked with jsvm.Value arguments, never Go ones, so the
+// callback itself must be a jsvm.Value too.
+func headerMapFromArg(vm *jsvm.Runtime, v jsvm.Value) map[string]string {
 	out := map[string]string{}
-	obj, ok := v.(*goja.Object)
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return out
 	}
@@ -676,19 +676,19 @@ func headerMapFromArg(vm *goja.Runtime, v goja.Value) map[string]string {
 	// response's headers) — detect that shape by its callable "forEach"
 	// and drain it through the SAME iteration a script would use, instead
 	// of silently losing every header.
-	if fn, ok := goja.AssertFunction(obj.Get("forEach")); ok {
-		cb := func(call goja.FunctionCall) goja.Value {
+	if fn, ok := jsvm.AssertFunction(obj.Get("forEach")); ok {
+		cb := func(call jsvm.FunctionCall) jsvm.Value {
 			value := call.Argument(0).String()
 			name := call.Argument(1).String()
 			out[name] = value
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		_, _ = fn(obj, vm.ToValue(cb))
 		return out
 	}
 	for _, k := range obj.Keys() {
 		val := obj.Get(k)
-		if val != nil && !goja.IsUndefined(val) {
+		if val != nil && !jsvm.IsUndefined(val) {
 			out[k] = val.String()
 		}
 	}

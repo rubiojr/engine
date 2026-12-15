@@ -6,7 +6,7 @@ package js
 import (
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -71,9 +71,9 @@ func (s *styleSheet) store(rules []string) {
 
 // styleSheetFor returns the sheet of a <style> element, the same object every
 // time it is asked for, and null for any other element.
-func (b *binder) styleSheetFor(n *dom.Node) goja.Value {
+func (b *binder) styleSheetFor(n *dom.Node) jsvm.Value {
 	if n == nil || n.Tag != "style" {
-		return goja.Null()
+		return jsvm.Null()
 	}
 	if o, ok := b.sheetCache[n]; ok {
 		return o
@@ -84,15 +84,15 @@ func (b *binder) styleSheetFor(n *dom.Node) goja.Value {
 	}
 	b.defineStyleSheet(o, &styleSheet{owner: n})
 	if b.sheetCache == nil {
-		b.sheetCache = map[*dom.Node]*goja.Object{}
+		b.sheetCache = map[*dom.Node]*jsvm.Object{}
 	}
 	b.sheetCache[n] = o
 	return o
 }
 
 // defineStyleSheet gives o the members of a CSSStyleSheet over s.
-func (b *binder) defineStyleSheet(o *goja.Object, s *styleSheet) {
-	rules := func() goja.Value {
+func (b *binder) defineStyleSheet(o *jsvm.Object, s *styleSheet) {
+	rules := func() jsvm.Value {
 		list := s.list()
 		out := make([]interface{}, len(list))
 		for i, text := range list {
@@ -102,11 +102,11 @@ func (b *binder) defineStyleSheet(o *goja.Object, s *styleSheet) {
 	}
 	b.accessor(o, "cssRules", rules, nil)
 	b.accessor(o, "rules", rules, nil)
-	b.accessor(o, "ownerNode", func() goja.Value { return b.wrap(s.owner) }, nil)
-	o.Set("ownerRule", goja.Null())
-	o.Set("parentStyleSheet", goja.Null())
-	o.Set("href", goja.Null())
-	o.Set("title", goja.Null())
+	b.accessor(o, "ownerNode", func() jsvm.Value { return b.wrap(s.owner) }, nil)
+	o.Set("ownerRule", jsvm.Null())
+	o.Set("parentStyleSheet", jsvm.Null())
+	o.Set("href", jsvm.Null())
+	o.Set("title", jsvm.Null())
 	o.Set("type", "text/css")
 	o.Set("disabled", false)
 	media := b.vm.NewObject()
@@ -114,11 +114,11 @@ func (b *binder) defineStyleSheet(o *goja.Object, s *styleSheet) {
 	media.Set("length", 0)
 	o.Set("media", media)
 
-	o.Set("insertRule", func(call goja.FunctionCall) goja.Value {
+	o.Set("insertRule", func(call jsvm.FunctionCall) jsvm.Value {
 		text := strings.TrimSpace(call.Argument(0).String())
 		list := s.list()
 		index := 0
-		if a := call.Argument(1); !goja.IsUndefined(a) {
+		if a := call.Argument(1); !jsvm.IsUndefined(a) {
 			index = int(a.ToInteger())
 		}
 		if index < 0 || index > len(list) {
@@ -134,7 +134,7 @@ func (b *binder) defineStyleSheet(o *goja.Object, s *styleSheet) {
 		s.store(next)
 		return b.vm.ToValue(index)
 	})
-	remove := func(call goja.FunctionCall) goja.Value {
+	remove := func(call jsvm.FunctionCall) jsvm.Value {
 		list := s.list()
 		index := int(call.Argument(0).ToInteger())
 		if index < 0 || index >= len(list) {
@@ -144,26 +144,26 @@ func (b *binder) defineStyleSheet(o *goja.Object, s *styleSheet) {
 		next = append(next, list[:index]...)
 		next = append(next, list[index+1:]...)
 		s.store(next)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 	o.Set("deleteRule", remove)
 	o.Set("removeRule", remove)
-	o.Set("replaceSync", func(call goja.FunctionCall) goja.Value {
+	o.Set("replaceSync", func(call jsvm.FunctionCall) jsvm.Value {
 		s.store(splitCSSRules(call.Argument(0).String()))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("replace", func(call goja.FunctionCall) goja.Value {
+	o.Set("replace", func(call jsvm.FunctionCall) jsvm.Value {
 		s.store(splitCSSRules(call.Argument(0).String()))
 		return b.resolved(o)
 	})
 }
 
 // newCSSRule builds the object cssRules has for one rule of sheet.
-func (b *binder) newCSSRule(sheet *goja.Object, text string) *goja.Object {
+func (b *binder) newCSSRule(sheet *jsvm.Object, text string) *jsvm.Object {
 	r := b.vm.NewObject()
 	r.Set("cssText", text)
 	r.Set("parentStyleSheet", sheet)
-	r.Set("parentRule", goja.Null())
+	r.Set("parentRule", jsvm.Null())
 	if strings.HasPrefix(text, "@") {
 		// The numbers are CSSRule's constants for the at-rules a script
 		// tells apart by them; 0 is what the rest have had since the

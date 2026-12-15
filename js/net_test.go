@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // rtFunc adapts a function to an http.RoundTripper.
@@ -313,22 +313,22 @@ func TestMessageChannel(t *testing.T) {
 // TestDoRequestErrorBranches covers the guard paths directly.
 func TestDoRequestErrorBranches(t *testing.T) {
 	// No client.
-	b := &binder{vm: goja.New(), opt: Options{PageURL: "https://x/"}, deadman: time.Now().Add(time.Second)}
+	b := &binder{vm: jsvm.New(), opt: Options{PageURL: "https://x/"}, deadman: time.Now().Add(time.Second)}
 	if _, err := b.doRequest("GET", "/y", nil, ""); err == nil {
 		t.Fatal("nil client should error")
 	}
 	// Request cap.
-	b2 := &binder{vm: goja.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(time.Second), reqCount: defaultMaxRequests}
+	b2 := &binder{vm: jsvm.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(time.Second), reqCount: defaultMaxRequests}
 	if _, err := b2.doRequest("GET", "/y", nil, ""); err == nil {
 		t.Fatal("request cap should error")
 	}
 	// Unsupported URL scheme.
-	b3 := &binder{vm: goja.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(time.Second)}
+	b3 := &binder{vm: jsvm.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(time.Second)}
 	if _, err := b3.doRequest("GET", "data:text/plain,hi", nil, ""); err == nil {
 		t.Fatal("data: URL should error")
 	}
 	// Budget exhausted.
-	b4 := &binder{vm: goja.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(-time.Second)}
+	b4 := &binder{vm: jsvm.New(), opt: Options{PageURL: "https://x/", Client: http.DefaultClient, Ctx: context.Background()}, deadman: time.Now().Add(-time.Second)}
 	if _, err := b4.doRequest("GET", "/y", nil, ""); err == nil {
 		t.Fatal("exhausted budget should error")
 	}
@@ -432,7 +432,7 @@ func TestDoRequestRejectsResponseOverTheLimit(t *testing.T) {
 	srv := exactSizeServer(11)
 	defer srv.Close()
 	b := &binder{
-		vm:      goja.New(),
+		vm:      jsvm.New(),
 		opt:     Options{PageURL: srv.URL + "/", Client: http.DefaultClient, Ctx: context.Background(), MaxResponseBytes: 10},
 		deadman: time.Now().Add(time.Second),
 	}
@@ -455,7 +455,7 @@ func TestDoRequestAcceptsResponseExactlyAtTheLimit(t *testing.T) {
 	srv := exactSizeServer(10)
 	defer srv.Close()
 	b := &binder{
-		vm:      goja.New(),
+		vm:      jsvm.New(),
 		opt:     Options{PageURL: srv.URL + "/", Client: http.DefaultClient, Ctx: context.Background(), MaxResponseBytes: 10},
 		deadman: time.Now().Add(time.Second),
 	}
@@ -517,7 +517,7 @@ func TestMaxResponseBytesRaisedAcceptsALargerResponse(t *testing.T) {
 	srv := exactSizeServer(size)
 	defer srv.Close()
 	b := &binder{
-		vm:      goja.New(),
+		vm:      jsvm.New(),
 		opt:     Options{PageURL: srv.URL + "/", Client: http.DefaultClient, Ctx: context.Background(), MaxResponseBytes: size},
 		deadman: time.Now().Add(10 * time.Second),
 	}
@@ -534,16 +534,16 @@ func TestNetHelpers(t *testing.T) {
 	if errString("boom").Error() != "boom" {
 		t.Fatal("errString")
 	}
-	if orUndefined(nil) != goja.Undefined() {
+	if orUndefined(nil) != jsvm.Undefined() {
 		t.Fatal("orUndefined nil")
 	}
-	vm := goja.New()
+	vm := jsvm.New()
 	v := vm.ToValue("x")
 	if orUndefined(v) != v {
 		t.Fatal("orUndefined passthrough")
 	}
 	// requestInit with a non-object and with an object.
-	m, h, bd := requestInit(vm, goja.Undefined())
+	m, h, bd := requestInit(vm, jsvm.Undefined())
 	if m != "GET" || len(h) != 0 || bd != "" {
 		t.Fatal("requestInit default")
 	}
@@ -594,7 +594,7 @@ func TestDoRequestSuccessDirect(t *testing.T) {
 	// A far deadman exercises the perRequestTimeout cap branch and the full
 	// request path (headers loop, final URL, redirected=false).
 	b := &binder{
-		vm:      goja.New(),
+		vm:      jsvm.New(),
 		opt:     Options{PageURL: srv.URL + "/", Client: http.DefaultClient, Ctx: context.Background(), UserAgent: "UA"},
 		deadman: time.Now().Add(60 * time.Second),
 	}

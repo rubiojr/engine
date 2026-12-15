@@ -9,15 +9,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // installURLSearchParams wires the WHATWG URLSearchParams constructor and hangs a
 // live `searchParams` off URL objects. SPA routers and request builders rely on
 // it heavily (it is the immediate next global a transpiled module app reaches
 // after URL). It is order-preserving and form-urlencoded per spec.
-func (b *binder) installURLSearchParams(g *goja.Object) {
-	g.Set("URLSearchParams", func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) installURLSearchParams(g *jsvm.Object) {
+	g.Set("URLSearchParams", func(call jsvm.ConstructorCall) *jsvm.Object {
 		return b.newURLSearchParams(call.Argument(0))
 	})
 }
@@ -31,24 +31,24 @@ type searchParamsState struct{ pairs *[]kvPair }
 // newURLSearchParams builds a URLSearchParams over an init value: a query string
 // (optionally leading '?'), a plain object, an array of [k,v] pairs, or another
 // URLSearchParams-like object (its toString()).
-func (b *binder) newURLSearchParams(init goja.Value) *goja.Object {
+func (b *binder) newURLSearchParams(init jsvm.Value) *jsvm.Object {
 	return b.searchParamsObject(b.parseSearchParamsInit(init), nil)
 }
 
 // searchParamsObject is a URLSearchParams over pairs. One that belongs to
 // a URL shares the list with it and calls changed after each change, for
 // the URL to write its query again.
-func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Object {
+func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *jsvm.Object {
 	if changed == nil {
 		changed = func() {}
 	}
 	o := b.vm.NewObject()
 	if b.searchParamsKey == nil {
-		b.searchParamsKey = goja.NewSymbol("searchParams")
+		b.searchParamsKey = jsvm.NewSymbol("searchParams")
 	}
 	// The list rides on the object under a symbol no script has, for
 	// `new URLSearchParams(other)` to copy it.
-	_ = o.DefineDataPropertySymbol(b.searchParamsKey, b.vm.ToValue(&searchParamsState{pairs}), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+	_ = o.DefineDataPropertySymbol(b.searchParamsKey, b.vm.ToValue(&searchParamsState{pairs}), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagFalse)
 
 	find := func(k string) (int, bool) {
 		for i, p := range *pairs {
@@ -59,14 +59,14 @@ func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Objec
 		return 0, false
 	}
 
-	o.Set("get", func(call goja.FunctionCall) goja.Value {
+	o.Set("get", func(call jsvm.FunctionCall) jsvm.Value {
 		k := call.Argument(0).String()
 		if i, ok := find(k); ok {
 			return b.vm.ToValue((*pairs)[i].v)
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("getAll", func(call goja.FunctionCall) goja.Value {
+	o.Set("getAll", func(call jsvm.FunctionCall) jsvm.Value {
 		k := call.Argument(0).String()
 		var out []interface{}
 		for _, p := range *pairs {
@@ -76,11 +76,11 @@ func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Objec
 		}
 		return b.vm.NewArray(out...)
 	})
-	o.Set("has", func(call goja.FunctionCall) goja.Value {
+	o.Set("has", func(call jsvm.FunctionCall) jsvm.Value {
 		_, ok := find(call.Argument(0).String())
 		return b.vm.ToValue(ok)
 	})
-	o.Set("set", func(call goja.FunctionCall) goja.Value {
+	o.Set("set", func(call jsvm.FunctionCall) jsvm.Value {
 		k, v := call.Argument(0).String(), call.Argument(1).String()
 		// Replace the first occurrence, drop the rest, per spec.
 		if i, ok := find(k); ok {
@@ -97,14 +97,14 @@ func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Objec
 			*pairs = append(*pairs, kvPair{k, v})
 		}
 		changed()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("append", func(call goja.FunctionCall) goja.Value {
+	o.Set("append", func(call jsvm.FunctionCall) jsvm.Value {
 		*pairs = append(*pairs, kvPair{call.Argument(0).String(), call.Argument(1).String()})
 		changed()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("delete", func(call goja.FunctionCall) goja.Value {
+	o.Set("delete", func(call jsvm.FunctionCall) jsvm.Value {
 		k := call.Argument(0).String()
 		kept := (*pairs)[:0]
 		for _, p := range *pairs {
@@ -114,66 +114,66 @@ func (b *binder) searchParamsObject(pairs *[]kvPair, changed func()) *goja.Objec
 		}
 		*pairs = kept
 		changed()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("sort", func(goja.FunctionCall) goja.Value {
+	o.Set("sort", func(jsvm.FunctionCall) jsvm.Value {
 		sort.SliceStable(*pairs, func(i, j int) bool { return (*pairs)[i].k < (*pairs)[j].k })
 		changed()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("forEach", func(call goja.FunctionCall) goja.Value {
-		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
+	o.Set("forEach", func(call jsvm.FunctionCall) jsvm.Value {
+		if fn, ok := jsvm.AssertFunction(call.Argument(0)); ok {
 			for _, p := range *pairs {
-				b.callSafely(fn, goja.Undefined(), b.vm.ToValue(p.v), b.vm.ToValue(p.k), o)
+				b.callSafely(fn, jsvm.Undefined(), b.vm.ToValue(p.v), b.vm.ToValue(p.k), o)
 			}
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("keys", func(goja.FunctionCall) goja.Value {
+	o.Set("keys", func(jsvm.FunctionCall) jsvm.Value {
 		out := make([]interface{}, len(*pairs))
 		for i, p := range *pairs {
 			out[i] = p.k
 		}
 		return b.vm.NewArray(out...)
 	})
-	o.Set("values", func(goja.FunctionCall) goja.Value {
+	o.Set("values", func(jsvm.FunctionCall) jsvm.Value {
 		out := make([]interface{}, len(*pairs))
 		for i, p := range *pairs {
 			out[i] = p.v
 		}
 		return b.vm.NewArray(out...)
 	})
-	o.Set("entries", func(goja.FunctionCall) goja.Value {
+	o.Set("entries", func(jsvm.FunctionCall) jsvm.Value {
 		out := make([]interface{}, len(*pairs))
 		for i, p := range *pairs {
 			out[i] = b.vm.NewArray(p.k, p.v)
 		}
 		return b.vm.NewArray(out...)
 	})
-	o.Set("toString", func(goja.FunctionCall) goja.Value {
+	o.Set("toString", func(jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(encodeSearchParams(*pairs))
 	})
-	b.accessor(o, "size", func() goja.Value { return b.vm.ToValue(len(*pairs)) }, nil)
+	b.accessor(o, "size", func() jsvm.Value { return b.vm.ToValue(len(*pairs)) }, nil)
 	// The object itself iterates over its pairs, as entries() does: a
 	// script writes `for (const [name, value] of new URLSearchParams(q))`.
-	iterate := func(goja.FunctionCall) goja.Value {
-		out := make([]goja.Value, len(*pairs))
+	iterate := func(jsvm.FunctionCall) jsvm.Value {
+		out := make([]jsvm.Value, len(*pairs))
 		for i, p := range *pairs {
 			out[i] = b.vm.NewArray(p.k, p.v)
 		}
 		return b.newArrayIterator(out)
 	}
-	_ = o.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(iterate), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymIterator, b.vm.ToValue(iterate), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 	return o
 }
 
 // parseSearchParamsInit reads a URLSearchParams init into ordered pairs.
-func (b *binder) parseSearchParamsInit(init goja.Value) *[]kvPair {
+func (b *binder) parseSearchParamsInit(init jsvm.Value) *[]kvPair {
 	pairs := &[]kvPair{}
-	if init == nil || goja.IsUndefined(init) || goja.IsNull(init) {
+	if init == nil || jsvm.IsUndefined(init) || jsvm.IsNull(init) {
 		return pairs
 	}
-	if obj, ok := init.(*goja.Object); ok {
+	if obj, ok := init.(*jsvm.Object); ok {
 		// Another URLSearchParams: a copy of its pairs.
 		if b.searchParamsKey != nil {
 			if v := obj.GetSymbol(b.searchParamsKey); v != nil {
@@ -188,7 +188,7 @@ func (b *binder) parseSearchParamsInit(init goja.Value) *[]kvPair {
 			length := int(obj.Get("length").ToInteger())
 			for i := 0; i < length; i++ {
 				el := obj.Get(strconv.Itoa(i))
-				if eo, ok := el.(*goja.Object); ok {
+				if eo, ok := el.(*jsvm.Object); ok {
 					k := eo.Get("0")
 					v := eo.Get("1")
 					*pairs = append(*pairs, kvPair{valStr(k), valStr(v)})
@@ -208,13 +208,13 @@ func (b *binder) parseSearchParamsInit(init goja.Value) *[]kvPair {
 }
 
 // isArrayLike reports whether o looks like an Array (has a numeric length and an
-// Array-ish shape). goja arrays report a numeric length property.
-func isArrayLike(o *goja.Object) bool {
+// Array-ish shape). An array reports a numeric length property.
+func isArrayLike(o *jsvm.Object) bool {
 	if o.ClassName() == "Array" {
 		return true
 	}
 	l := o.Get("length")
-	return l != nil && !goja.IsUndefined(l) && o.Get("0") != nil && !goja.IsUndefined(o.Get("0"))
+	return l != nil && !jsvm.IsUndefined(l) && o.Get("0") != nil && !jsvm.IsUndefined(o.Get("0"))
 }
 
 // decodeSearchParams parses a form-urlencoded query string into ordered pairs,
@@ -258,9 +258,9 @@ func encodeSearchParams(pairs []kvPair) string {
 	return sb.String()
 }
 
-// valStr converts a goja value to string, mapping nil/undefined/null to "".
-func valStr(v goja.Value) string {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+// valStr converts a value to string, mapping nil/undefined/null to "".
+func valStr(v jsvm.Value) string {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return ""
 	}
 	return v.String()

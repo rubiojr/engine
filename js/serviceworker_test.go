@@ -128,7 +128,7 @@ func TestServiceWorkerNotRegisteredLeavesCrossOriginIsolatedFalse(t *testing.T) 
 
 // runawaySWServer serves a page plus a ServiceWorker script whose top-level
 // body never returns — proving the session watchdog (session.go) reaches
-// into reg.swb.vm, a *goja.Runtime separate from the page's own b.vm, and
+// into reg.swb.vm, a *jsvm.Runtime separate from the page's own b.vm, and
 // not just b.vm itself.
 func runawaySWServer(t *testing.T, swBody string) *httptest.Server {
 	t.Helper()
@@ -182,7 +182,7 @@ func runSWPageExpectingPromptReturn(t *testing.T, srv *httptest.Server, script s
 // gap this PR closes: before the fix, b.serviceWorker was only published
 // AFTER the SW's top-level script finished running, so a script that never
 // returns (synchronously nested under swRegister, itself called from the
-// page's own script) ran on its own goja.Runtime that the session watchdog
+// page's own script) ran on its own jsvm.Runtime that the session watchdog
 // never touched, and Run would hang forever past its own Options.Timeout.
 func TestServiceWorkerWatchdogInterruptsRunawayTopLevelScript(t *testing.T) {
 	srv := runawaySWServer(t, `while (true) {}`)

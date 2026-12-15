@@ -11,18 +11,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
 )
 
-// install wires the whole DOM/BOM surface onto the goja global scope.
+// install wires the whole DOM/BOM surface onto the global scope.
 func (b *binder) install() {
 	g := b.vm.GlobalObject()
 	// Date reads the page's clock, as performance.now() does.
 	b.vm.SetTimeSource(b.now)
 	b.trackRejections()
+	b.installModuleLoader()
 	// Build the DOM/BOM interface constructor hierarchy first, so installDocument
 	// and every wrap() can stamp nodes with the right interface prototype.
 	b.installInterfaces(g)
@@ -33,9 +34,9 @@ func (b *binder) install() {
 	for _, name := range []string{"window", "self", "globalThis", "top", "parent", "frames"} {
 		g.Set(name, g)
 	}
-	b.accessor(g, "length", func() goja.Value { return b.vm.ToValue(0) }, nil)
-	b.accessor(g, "closed", func() goja.Value { return b.vm.ToValue(false) }, nil)
-	b.accessor(g, "name", func() goja.Value { return b.vm.ToValue("") }, nil)
+	b.accessor(g, "length", func() jsvm.Value { return b.vm.ToValue(0) }, nil)
+	b.accessor(g, "closed", func() jsvm.Value { return b.vm.ToValue(false) }, nil)
+	b.accessor(g, "name", func() jsvm.Value { return b.vm.ToValue("") }, nil)
 	g.Set("innerWidth", b.opt.ViewportWidth)
 	g.Set("innerHeight", b.opt.ViewportHeight)
 	g.Set("outerWidth", b.opt.ViewportWidth)
@@ -78,11 +79,11 @@ func (b *binder) install() {
 	b.installEncoding(g)
 	b.installURLSearchParams(g)
 	b.installIntl(g)
-	// Worker (HTML Standard §10.2.6): a second, independent binder+goja.Runtime
+	// Worker (HTML Standard §10.2.6): a second, independent binder+jsvm.Runtime
 	// on its own goroutine — see worker.go's own doc comment for the full
-	// cross-VM postMessage design (goja permits one Runtime per goroutine,
-	// never passing object values between runtimes).
-	g.Set("Worker", func(call goja.ConstructorCall) *goja.Object { return b.newWorker(call) })
+	// cross-VM postMessage design (one Runtime per goroutine, never
+	// passing object values between runtimes).
+	g.Set("Worker", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newWorker(call) })
 	// crossOriginIsolated + SharedArrayBuffer + Atomics (HTML Standard
 	// §10.2.4 + ECMA-262's own Atomics namespace): cross-VM shared memory
 	// for Worker's own postMessage boundary — see atomics.go's own doc
@@ -120,12 +121,12 @@ func (b *binder) install() {
 	// unchanged either way: a page that never calls this still gets exactly
 	// today's behaviour, bounded exactly as before.
 	if b.opt.EnableDoneSignal {
-		g.Set("__webengineDone", func(call goja.FunctionCall) goja.Value {
+		g.Set("__webengineDone", func(call jsvm.FunctionCall) jsvm.Value {
 			if !b.pageDone {
 				b.pageDone = true
 				b.pageDoneResult = call.Argument(0)
 			}
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
 	}
 }
@@ -134,7 +135,7 @@ func (b *binder) install() {
 // their callback for the bounded drain pass. setInterval genuinely repeats
 // (drainTimers' own doc comment covers the real wall-clock pacing that needs);
 // clearTimeout/clearInterval genuinely cancel by id — see cancelTimer.
-func (b *binder) installTimers(g *goja.Object) {
+func (b *binder) installTimers(g *jsvm.Object) {
 	// queue honours the caller's requested delay (defaulting to 0, clamped to
 	// non-negative) as an ordering hint for drainTimers — see its own doc
 	// comment for why delay order, not just enqueue order, matters. The id it
@@ -142,15 +143,15 @@ func (b *binder) installTimers(g *goja.Object) {
 	// browser: setTimeout(undefined) still returns a usable, if useless, id)
 	// — but only stored on the job itself (so clearTimeout/clearInterval can
 	// find it again) when v was actually callable.
-	queue := func(v, delayArg goja.Value, repeat bool) goja.Value {
+	queue := func(v, delayArg jsvm.Value, repeat bool) jsvm.Value {
 		b.nextID++
 		id := b.nextID
-		if fn, ok := goja.AssertFunction(v); ok {
+		if fn, ok := jsvm.AssertFunction(v); ok {
 			delay := numOr(delayArg, 0)
 			if delay < 0 {
 				delay = 0
 			}
-			job := timerJob{id: id, fn: fn, self: goja.Undefined(), delay: delay, repeat: repeat}
+			job := timerJob{id: id, fn: fn, self: jsvm.Undefined(), delay: delay, repeat: repeat}
 			// Options.RealTimeTimers (its own doc comment has the full
 			// rationale): gate even this FIRST firing by the real delay,
 			// not just "next opportunity" — off by default, so an ordinary
@@ -167,19 +168,19 @@ func (b *binder) installTimers(g *goja.Object) {
 		}
 		return b.vm.ToValue(id)
 	}
-	g.Set("setTimeout", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), call.Argument(1), false) })
-	g.Set("setInterval", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), call.Argument(1), true) })
-	g.Set("requestAnimationFrame", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), goja.Undefined(), false) })
-	g.Set("requestIdleCallback", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), goja.Undefined(), false) })
-	g.Set("queueMicrotask", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), goja.Undefined(), false) })
-	g.Set("setImmediate", func(call goja.FunctionCall) goja.Value { return queue(call.Argument(0), goja.Undefined(), false) })
+	g.Set("setTimeout", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), call.Argument(1), false) })
+	g.Set("setInterval", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), call.Argument(1), true) })
+	g.Set("requestAnimationFrame", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), jsvm.Undefined(), false) })
+	g.Set("requestIdleCallback", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), jsvm.Undefined(), false) })
+	g.Set("queueMicrotask", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), jsvm.Undefined(), false) })
+	g.Set("setImmediate", func(call jsvm.FunctionCall) jsvm.Value { return queue(call.Argument(0), jsvm.Undefined(), false) })
 	for _, name := range []string{"clearTimeout", "clearInterval"} {
-		g.Set(name, func(call goja.FunctionCall) goja.Value {
+		g.Set(name, func(call jsvm.FunctionCall) jsvm.Value {
 			b.cancelTimer(call.Argument(0).ToInteger())
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
 	}
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"cancelAnimationFrame", "cancelIdleCallback"} {
 		g.Set(name, noop)
 	}
@@ -205,17 +206,17 @@ func (b *binder) cancelTimer(id int64) {
 }
 
 // installEventTargets wires window-level event methods onto g.
-func (b *binder) installEventTargets(g *goja.Object) {
-	g.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		opts, _ := call.Argument(2).(*goja.Object)
+func (b *binder) installEventTargets(g *jsvm.Object) {
+	g.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
+		opts, _ := call.Argument(2).(*jsvm.Object)
 		b.addListener(b.windowNode, call.Argument(0).String(), call.Argument(1), optBool(opts, "once"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	g.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		b.removeListener(b.windowNode, call.Argument(0).String(), call.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("dispatchEvent", func(call goja.FunctionCall) goja.Value {
+	g.Set("dispatchEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		b.dispatch(b.windowNode, eventType(call.Argument(0)), call.Argument(0))
 		return b.vm.ToValue(true)
 	})
@@ -224,8 +225,8 @@ func (b *binder) installEventTargets(g *goja.Object) {
 // installStubs wires the harmless no-op / best-effort surface that hydration code
 // probes: scrolling, dialogs, fetch, media queries, computed style, storage-less
 // APIs. Present-but-inert beats absent-and-throwing.
-func (b *binder) installStubs(g *goja.Object) {
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+func (b *binder) installStubs(g *jsvm.Object) {
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"scrollTo", "scroll", "scrollBy", "focus", "blur", "moveTo", "resizeTo", "print", "close", "stop"} {
 		g.Set(name, noop)
 	}
@@ -246,19 +247,19 @@ func (b *binder) installStubs(g *goja.Object) {
 	g.Set("postMessage", noop)
 	g.Set("reportError", b.reportError)
 	g.Set("alert", noop)
-	g.Set("confirm", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
-	g.Set("prompt", func(goja.FunctionCall) goja.Value { return goja.Null() })
-	g.Set("open", func(goja.FunctionCall) goja.Value { return goja.Null() })
-	g.Set("getComputedStyle", func(call goja.FunctionCall) goja.Value {
+	g.Set("confirm", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	g.Set("prompt", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
+	g.Set("open", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
+	g.Set("getComputedStyle", func(call jsvm.FunctionCall) jsvm.Value {
 		if n := b.node(call.Argument(0)); n != nil {
 			return b.newComputedStyle(n)
 		}
 		return b.vm.NewObject()
 	})
-	g.Set("matchMedia", func(call goja.FunctionCall) goja.Value {
+	g.Set("matchMedia", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.newMediaQueryList(call.Argument(0).String())
 	})
-	g.Set("getSelection", func(goja.FunctionCall) goja.Value { return goja.Null() })
+	g.Set("getSelection", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
 	// fetch and XMLHttpRequest are the real, e.Client-backed implementations
 	// installed by installNet (see net.go).
 	g.Set("customElements", b.newCustomElementRegistry())
@@ -277,7 +278,7 @@ func (b *binder) installStubs(g *goja.Object) {
 // that nothing caught: GitHub's custom element definitions all go through
 // one such wrapper, and its absence ended every one of the page's module
 // scripts at their first definition.
-func (b *binder) reportError(call goja.FunctionCall) goja.Value {
+func (b *binder) reportError(call jsvm.FunctionCall) jsvm.Value {
 	thrown := call.Argument(0)
 	ev := b.newEvent("error")
 	ev.Set("cancelable", true)
@@ -290,18 +291,18 @@ func (b *binder) reportError(call goja.FunctionCall) goja.Value {
 	if prevented := ev.Get("defaultPrevented"); prevented == nil || !prevented.ToBoolean() {
 		b.logf("reported error: %s", describeThrown(thrown))
 	}
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // describeThrown is a thrown value as a log line has it: an Error's stack,
 // which names the error and where it was thrown, and any other value as a
 // string.
-func describeThrown(v goja.Value) string {
+func describeThrown(v jsvm.Value) string {
 	if v == nil {
 		return "undefined"
 	}
-	if o, ok := v.(*goja.Object); ok {
-		if stack := o.Get("stack"); stack != nil && !goja.IsUndefined(stack) && !goja.IsNull(stack) {
+	if o, ok := v.(*jsvm.Object); ok {
+		if stack := o.Get("stack"); stack != nil && !jsvm.IsUndefined(stack) && !jsvm.IsNull(stack) {
 			if s := strings.TrimSpace(stack.String()); s != "" {
 				return s
 			}
@@ -313,7 +314,7 @@ func describeThrown(v goja.Value) string {
 // describeError is an error as a log line wants it: for an exception a
 // script threw, with where it was thrown.
 func describeError(err error) string {
-	var ex *goja.Exception
+	var ex *jsvm.Exception
 	if errors.As(err, &ex) {
 		return strings.TrimSpace(ex.String())
 	}
@@ -321,9 +322,9 @@ func describeError(err error) string {
 }
 
 // installClasslessStorageAPIs wires atob/btoa and structuredClone.
-func (b *binder) installClasslessStorageAPIs(g *goja.Object) {
-	g.Set("structuredClone", func(call goja.FunctionCall) goja.Value { return call.Argument(0) })
-	g.Set("btoa", func(call goja.FunctionCall) goja.Value {
+func (b *binder) installClasslessStorageAPIs(g *jsvm.Object) {
+	g.Set("structuredClone", func(call jsvm.FunctionCall) jsvm.Value { return call.Argument(0) })
+	g.Set("btoa", func(call jsvm.FunctionCall) jsvm.Value {
 		// btoa encodes a binary string (each char a byte) to base64.
 		in := call.Argument(0).String()
 		buf := make([]byte, len(in))
@@ -332,7 +333,7 @@ func (b *binder) installClasslessStorageAPIs(g *goja.Object) {
 		}
 		return b.vm.ToValue(base64.StdEncoding.EncodeToString(buf))
 	})
-	g.Set("atob", func(call goja.FunctionCall) goja.Value {
+	g.Set("atob", func(call jsvm.FunctionCall) jsvm.Value {
 		s := strings.TrimSpace(call.Argument(0).String())
 		dec, err := base64.StdEncoding.DecodeString(s)
 		if err != nil {
@@ -357,16 +358,16 @@ func (b *binder) installClasslessStorageAPIs(g *goja.Object) {
 // (resolving the target against the current href) so scripts that navigate via
 // location see a consistent, updated location — the best-effort stand-in for a
 // real navigation, which this single-document settle does not perform.
-func (b *binder) newLocation() goja.Value {
+func (b *binder) newLocation() jsvm.Value {
 	o := b.vm.NewObject()
 	b.setLocationFields(o, b.opt.PageURL)
-	navigate := func(call goja.FunctionCall) goja.Value {
+	navigate := func(call jsvm.FunctionCall) jsvm.Value {
 		target := call.Argument(0).String()
 		if abs, ok := resolveURL(b.opt.PageURL, target); ok {
 			b.opt.PageURL = abs
 			b.setLocationFields(o, abs)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 	o.Set("assign", navigate)
 	o.Set("replace", navigate)
@@ -378,17 +379,17 @@ func (b *binder) newLocation() goja.Value {
 	// location.reload() once active, so its fetch handler can inject
 	// COOP/COEP on the reloaded navigation). No SW registered, or its
 	// listener does not intercept: unchanged no-op, same as before.
-	o.Set("reload", func(goja.FunctionCall) goja.Value {
+	o.Set("reload", func(jsvm.FunctionCall) jsvm.Value {
 		b.dispatchReloadFetchEvent()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("toString", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(b.opt.PageURL) })
+	o.Set("toString", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(b.opt.PageURL) })
 	return o
 }
 
 // setLocationFields (re)populates the URL-component data properties of a
 // location object from a URL string.
-func (b *binder) setLocationFields(o *goja.Object, raw string) {
+func (b *binder) setLocationFields(o *jsvm.Object, raw string) {
 	u, err := url.Parse(raw)
 	if err != nil || u == nil {
 		u = &url.URL{}
@@ -404,7 +405,7 @@ func (b *binder) setLocationFields(o *goja.Object, raw string) {
 	o.Set("origin", origin(u))
 }
 
-func (b *binder) newNavigator() goja.Value {
+func (b *binder) newNavigator() jsvm.Value {
 	o := b.vm.NewObject()
 	ua := b.opt.UserAgent
 	o.Set("userAgent", ua)
@@ -418,11 +419,11 @@ func (b *binder) newNavigator() goja.Value {
 	o.Set("languages", b.vm.NewArray("en-US", "en"))
 	o.Set("onLine", true)
 	o.Set("cookieEnabled", true)
-	o.Set("doNotTrack", goja.Null())
+	o.Set("doNotTrack", jsvm.Null())
 	o.Set("hardwareConcurrency", 1)
 	o.Set("maxTouchPoints", 0)
-	o.Set("javaEnabled", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
-	o.Set("sendBeacon", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
+	o.Set("javaEnabled", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	o.Set("sendBeacon", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
 	o.Set("storage", b.newStorageManager())
 	// serviceWorker (Service Workers §6, navigator.serviceWorker): see
 	// serviceworker.go — unconditionally present, same as Worker, not gated
@@ -434,10 +435,10 @@ func (b *binder) newNavigator() goja.Value {
 	return o
 }
 
-func (b *binder) newConsole() goja.Value {
+func (b *binder) newConsole() jsvm.Value {
 	o := b.vm.NewObject()
-	mk := func(level string) func(goja.FunctionCall) goja.Value {
-		return func(call goja.FunctionCall) goja.Value {
+	mk := func(level string) func(jsvm.FunctionCall) jsvm.Value {
+		return func(call jsvm.FunctionCall) jsvm.Value {
 			if b.opt.Log != nil {
 				parts := make([]string, len(call.Arguments))
 				for i, a := range call.Arguments {
@@ -445,13 +446,13 @@ func (b *binder) newConsole() goja.Value {
 				}
 				b.emitLog(level + ": " + strings.Join(parts, " "))
 			}
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 	}
 	for _, level := range []string{"log", "warn", "error", "info", "debug", "trace"} {
 		o.Set(level, mk(level))
 	}
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"group", "groupEnd", "groupCollapsed", "table", "dir", "assert", "count", "time", "timeEnd", "clear"} {
 		o.Set(name, noop)
 	}
@@ -462,11 +463,11 @@ func (b *binder) newConsole() goja.Value {
 // a message and a stack) it appends the stack, so a framework that logs a caught
 // error via console.error surfaces the throw site in JSLog instead of just the
 // message — the difference between a debuggable and an opaque hydration failure.
-func (b *binder) consoleArg(a goja.Value) string {
-	if obj, ok := a.(*goja.Object); ok {
+func (b *binder) consoleArg(a jsvm.Value) string {
+	if obj, ok := a.(*jsvm.Object); ok {
 		msg := obj.Get("message")
 		stk := obj.Get("stack")
-		if msg != nil && !goja.IsUndefined(msg) && stk != nil && !goja.IsUndefined(stk) {
+		if msg != nil && !jsvm.IsUndefined(msg) && stk != nil && !jsvm.IsUndefined(stk) {
 			if s := stk.String(); s != "" {
 				return s
 			}
@@ -475,19 +476,19 @@ func (b *binder) consoleArg(a goja.Value) string {
 	return a.String()
 }
 
-func (b *binder) newHistory() goja.Value {
+func (b *binder) newHistory() jsvm.Value {
 	o := b.vm.NewObject()
 	o.Set("length", 1)
-	o.Set("state", goja.Null())
+	o.Set("state", jsvm.Null())
 	o.Set("scrollRestoration", "auto")
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"pushState", "replaceState", "back", "forward", "go"} {
 		o.Set(name, noop)
 	}
 	return o
 }
 
-func (b *binder) newScreen() goja.Value {
+func (b *binder) newScreen() jsvm.Value {
 	o := b.vm.NewObject()
 	o.Set("width", b.opt.ViewportWidth)
 	o.Set("height", b.opt.ViewportHeight)
@@ -508,18 +509,18 @@ func (b *binder) newScreen() goja.Value {
 // uses performance.now() for its monotonic clock (runtime.nanotime1), so
 // time.Since/timers inside the guest never advanced at all under the old
 // stub, however long the guest actually ran.
-func (b *binder) newPerformance() goja.Value {
+func (b *binder) newPerformance() jsvm.Value {
 	o := b.vm.NewObject()
-	o.Set("now", func(goja.FunctionCall) goja.Value {
+	o.Set("now", func(jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(float64(b.now().Sub(b.timeOrigin)) / float64(time.Millisecond))
 	})
 	// timeOrigin is itself a DOMHighResTimeStamp: milliseconds since the
 	// Unix epoch, per spec — not the zero stub this used to be either.
 	o.Set("timeOrigin", float64(b.timeOrigin.UnixNano())/float64(time.Millisecond))
-	o.Set("getEntriesByType", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	o.Set("getEntriesByName", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	o.Set("getEntries", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	o.Set("getEntriesByType", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	o.Set("getEntriesByName", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	o.Set("getEntries", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"mark", "measure", "clearMarks", "clearMeasures"} {
 		o.Set(name, noop)
 	}
@@ -561,11 +562,11 @@ func (b *binder) dpr() float64 {
 	return b.opt.DevicePixelRatio
 }
 
-func (b *binder) newMediaQueryList(q string) goja.Value {
+func (b *binder) newMediaQueryList(q string) jsvm.Value {
 	o := b.vm.NewObject()
 	o.Set("matches", b.mediaQueryMatches(q))
 	o.Set("media", q)
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, name := range []string{"addListener", "removeListener", "addEventListener", "removeEventListener", "dispatchEvent"} {
 		o.Set(name, noop)
 	}
@@ -579,28 +580,28 @@ type storageArea struct {
 }
 
 // newStorage builds a localStorage/sessionStorage object over a backing area.
-func (b *binder) newStorage(kind string) goja.Value {
+func (b *binder) newStorage(kind string) jsvm.Value {
 	area := b.storage[kind]
 	if area == nil {
 		area = &storageArea{data: map[string]string{}}
 		b.storage[kind] = area
 	}
 	o := b.vm.NewObject()
-	o.Set("getItem", func(call goja.FunctionCall) goja.Value {
+	o.Set("getItem", func(call jsvm.FunctionCall) jsvm.Value {
 		if v, ok := area.data[call.Argument(0).String()]; ok {
 			return b.vm.ToValue(v)
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("setItem", func(call goja.FunctionCall) goja.Value {
+	o.Set("setItem", func(call jsvm.FunctionCall) jsvm.Value {
 		k := call.Argument(0).String()
 		if _, ok := area.data[k]; !ok {
 			area.order = append(area.order, k)
 		}
 		area.data[k] = call.Argument(1).String()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeItem", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeItem", func(call jsvm.FunctionCall) jsvm.Value {
 		k := call.Argument(0).String()
 		delete(area.data, k)
 		for i, o := range area.order {
@@ -609,21 +610,21 @@ func (b *binder) newStorage(kind string) goja.Value {
 				break
 			}
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("clear", func(goja.FunctionCall) goja.Value {
+	o.Set("clear", func(jsvm.FunctionCall) jsvm.Value {
 		area.data = map[string]string{}
 		area.order = nil
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("key", func(call goja.FunctionCall) goja.Value {
+	o.Set("key", func(call jsvm.FunctionCall) jsvm.Value {
 		i := int(call.Argument(0).ToInteger())
 		if i < 0 || i >= len(area.order) {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.vm.ToValue(area.order[i])
 	})
-	b.accessor(o, "length", func() goja.Value { return b.vm.ToValue(len(area.order)) }, nil)
+	b.accessor(o, "length", func() jsvm.Value { return b.vm.ToValue(len(area.order)) }, nil)
 	return o
 }
 
@@ -633,14 +634,14 @@ type datasetDynObj struct {
 	n *dom.Node
 }
 
-func (d *datasetDynObj) Get(key string) goja.Value {
+func (d *datasetDynObj) Get(key string) jsvm.Value {
 	if v, ok := d.n.Attribute("data-" + camelToKebab(key)); ok {
 		return d.b.vm.ToValue(v)
 	}
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
-func (d *datasetDynObj) Set(key string, val goja.Value) bool {
+func (d *datasetDynObj) Set(key string, val jsvm.Value) bool {
 	d.b.setAttr(d.n, "data-"+camelToKebab(key), val.String())
 	return true
 }

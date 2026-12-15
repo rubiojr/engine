@@ -12,23 +12,23 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // JSNumberString and JSParseFloat answer as the JavaScript engine does,
 // over values a fit computes and the edges of the notations.
-func TestJSNumbersMatchGoja(t *testing.T) {
-	vm := goja.New()
+func TestJSNumbersMatchTheVM(t *testing.T) {
+	vm := jsvm.New()
 	str, err := vm.RunString(`(v) => String(v)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	toString, _ := goja.AssertFunction(str)
+	toString, _ := jsvm.AssertFunction(str)
 	pf, err := vm.RunString(`(s) => parseFloat(s)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parseFloat, _ := goja.AssertFunction(pf)
+	parseFloat, _ := jsvm.AssertFunction(pf)
 	r := rand.New(rand.NewPCG(1, 2))
 	vals := []float64{0, 1, -1, 1e21, 1e20, 999999999999999900000, 1e-6, 1e-7, 9.999999999999999e-7, 5e-324, math.MaxFloat64}
 	for range 20000 {
@@ -45,7 +45,7 @@ func TestJSNumbersMatchGoja(t *testing.T) {
 		if math.IsNaN(v) {
 			continue
 		}
-		js, err := toString(goja.Undefined(), vm.ToValue(v))
+		js, err := toString(jsvm.Undefined(), vm.ToValue(v))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +54,7 @@ func TestJSNumbersMatchGoja(t *testing.T) {
 			t.Fatalf("JSNumberString(%v) = %q, JavaScript %q", v, got, js.String())
 		}
 		for _, s := range []string{got + "px", " " + got, got + "e", got + ".5"} {
-			pv, err := parseFloat(goja.Undefined(), vm.ToValue(s))
+			pv, err := parseFloat(jsvm.Undefined(), vm.ToValue(s))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,15 +74,15 @@ func FuzzJSParseFloat(f *testing.F) {
 	for _, s := range []string{"64px", " -1.5e-3x", "Infinity", "-Infinityx", ".5", "5.", "e5", "", spaces + "7", "1e400", "0x10", "--1"} {
 		f.Add(s)
 	}
-	vm := goja.New()
+	vm := jsvm.New()
 	pf, err := vm.RunString(`(s) => parseFloat(s)`)
 	if err != nil {
 		f.Fatal(err)
 	}
-	parseFloat, _ := goja.AssertFunction(pf)
+	parseFloat, _ := jsvm.AssertFunction(pf)
 	f.Fuzz(func(t *testing.T, s string) {
 		got := JSParseFloat(s)
-		v, err := parseFloat(goja.Undefined(), vm.ToValue(s))
+		v, err := parseFloat(jsvm.Undefined(), vm.ToValue(s))
 		if err != nil {
 			t.Fatal(err)
 		}

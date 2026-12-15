@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // maxSharedBufferBytes bounds a single new SharedArrayBuffer(n) call — the
@@ -44,9 +44,9 @@ type sharedBuffer struct {
 	// binding never grows — see installSharedArrayBuffer). Pre-allocating
 	// the whole capacity at construction, then only ever RE-SLICING data
 	// from it (see grow), is what makes growth safe to share across VMs:
-	// goja's own ArrayBuffer has no resize/grow primitive (confirmed
-	// directly against this pinned build — only Detach/Detached/Bytes
-	// exist), so every JS-visible wrapper is a snapshot of data's slice
+	// an ArrayBuffer over Go's memory has no resize/grow primitive (its
+	// length does not change), so every JS-visible wrapper is a snapshot
+	// of data's slice
 	// header at the moment it was wrapped. Re-slicing from the SAME backing
 	// array (never reallocating) means any wrapper built AFTER a grow sees
 	// the larger view, and critically, bytes written through an OLDER,
@@ -179,25 +179,25 @@ func (sb *sharedBuffer) wake(off int, count int) int {
 // VM a given SharedArrayBuffer has been created in or postMessage'd to) to
 // the one Go-level sharedBuffer it shares with every other VM's own wrapper
 // of the SAME buffer. A package-level registry (not a per-binder one) is
-// deliberate: a *goja.Object pointer is already globally unique for the
+// deliberate: a *jsvm.Object pointer is already globally unique for the
 // life of the process, so a single map correctly serves every binder's own
 // objects without needing to thread a *binder through clone.go's otherwise
 // binder-agnostic cloneValue/reconstructValue. Entries are removed by
 // forgetSharedBuffers (called from Session.Close/stopWorkers) so a closed
 // render's objects do not keep the whole registry — and the Go-level []byte
-// AND goja.Object they key off — alive forever.
+// AND jsvm.Object they key off — alive forever.
 var (
 	sharedBufferRegistryMu sync.Mutex
-	sharedBufferRegistry   = map[*goja.Object]*sharedBuffer{}
+	sharedBufferRegistry   = map[*jsvm.Object]*sharedBuffer{}
 )
 
-func registerSharedBuffer(obj *goja.Object, sb *sharedBuffer) {
+func registerSharedBuffer(obj *jsvm.Object, sb *sharedBuffer) {
 	sharedBufferRegistryMu.Lock()
 	sharedBufferRegistry[obj] = sb
 	sharedBufferRegistryMu.Unlock()
 }
 
-func lookupSharedBuffer(obj *goja.Object) (*sharedBuffer, bool) {
+func lookupSharedBuffer(obj *jsvm.Object) (*sharedBuffer, bool) {
 	sharedBufferRegistryMu.Lock()
 	sb, ok := sharedBufferRegistry[obj]
 	sharedBufferRegistryMu.Unlock()
@@ -220,15 +220,15 @@ func (b *binder) forgetSharedBuffers() {
 }
 
 // sharedArrayBufferPrototype returns (building once, lazily, per binder/VM —
-// a goja.Object belongs to one Runtime, so this cannot be shared across
+// a jsvm.Object belongs to one Runtime, so this cannot be shared across
 // binders) the prototype every SharedArrayBuffer-wrapper object in THIS VM
 // is stamped with: a plain object whose own prototype is this VM's real
 // ArrayBuffer.prototype (inheriting slice/byteLength and every other real
 // ArrayBuffer behaviour for free, since the wrapper genuinely IS one under
 // the hood — see wrapSharedArrayBuffer), with Symbol.toStringTag overridden
 // to "SharedArrayBuffer" via DefineDataPropertySymbol specifically (NOT
-// Object.SetSymbol's ordinary [[Set]] semantics, which — confirmed directly
-// against this pinned goja build — correctly REFUSES to shadow
+// Object.SetSymbol's ordinary [[Set]] semantics, which correctly REFUSES to
+// shadow
 // ArrayBuffer.prototype's own non-writable toStringTag, the same "can't
 // shadow a non-writable inherited data property via plain assignment" rule
 // real JS itself follows; DefineDataPropertySymbol uses [[DefineOwnProperty]]
@@ -245,20 +245,20 @@ func (b *binder) forgetSharedBuffers() {
 // apart once `instanceof SharedArrayBuffer` itself is checked first, the
 // pattern go-wasmcontainers' own code (and the common `if (x instanceof
 // SharedArrayBuffer) … else if (x instanceof ArrayBuffer) …` idiom) uses.
-func (b *binder) sharedArrayBufferPrototype() *goja.Object {
+func (b *binder) sharedArrayBufferPrototype() *jsvm.Object {
 	if b.sabProto != nil {
 		return b.sabProto
 	}
-	abProto, _ := b.vm.Get("ArrayBuffer").(*goja.Object).Get("prototype").(*goja.Object)
+	abProto, _ := b.vm.Get("ArrayBuffer").(*jsvm.Object).Get("prototype").(*jsvm.Object)
 	proto := b.vm.NewObject()
 	_ = proto.SetPrototype(abProto)
-	_ = proto.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue("SharedArrayBuffer"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = proto.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue("SharedArrayBuffer"), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	b.sabProto = proto
 	return proto
 }
 
 // wrapSharedArrayBuffer builds a new ArrayBuffer-backed JS object in b's own
-// VM over sb's own []byte (goja's real, zero-copy Runtime.NewArrayBuffer —
+// VM over sb's own []byte (the VM's zero-copy Runtime.NewArrayBuffer —
 // the same mechanism wasm.go's wrapWasmMemory already relies on, which is
 // why slicing/DataView/TypedArray construction all work for free), stamps
 // it with this VM's own sharedArrayBufferPrototype, registers it in
@@ -267,8 +267,8 @@ func (b *binder) sharedArrayBufferPrototype() *goja.Object {
 // SharedArrayBuffer wrapper this binder ever creates — its own `new
 // SharedArrayBuffer(n)`, or one reconstructed from an incoming postMessage
 // (clone.go) — goes through, so all of them get the identical treatment.
-func (b *binder) wrapSharedArrayBuffer(sb *sharedBuffer) *goja.Object {
-	obj, _ := b.vm.ToValue(b.vm.NewArrayBuffer(sb.data)).(*goja.Object)
+func (b *binder) wrapSharedArrayBuffer(sb *sharedBuffer) *jsvm.Object {
+	obj, _ := b.vm.ToValue(b.vm.NewArrayBuffer(sb.data)).(*jsvm.Object)
 	_ = obj.SetPrototype(b.sharedArrayBufferPrototype())
 	registerSharedBuffer(obj, sb)
 	b.ownedSharedBuffers = append(b.ownedSharedBuffers, obj)
@@ -279,9 +279,9 @@ func (b *binder) wrapSharedArrayBuffer(sb *sharedBuffer) *goja.Object {
 // own `.prototype` (sharedArrayBufferPrototype) and that prototype's own
 // `.constructor` back-reference, so `new SharedArrayBuffer(n).constructor
 // === SharedArrayBuffer` holds like any other real constructor.
-func (b *binder) installSharedArrayBuffer(g *goja.Object) {
+func (b *binder) installSharedArrayBuffer(g *jsvm.Object) {
 	proto := b.sharedArrayBufferPrototype()
-	ctor := func(call goja.ConstructorCall) *goja.Object {
+	ctor := func(call jsvm.ConstructorCall) *jsvm.Object {
 		n := int(call.Argument(0).ToInteger())
 		if n < 0 {
 			n = 0
@@ -293,21 +293,21 @@ func (b *binder) installSharedArrayBuffer(g *goja.Object) {
 		return b.wrapSharedArrayBuffer(sb)
 	}
 	ctorVal := b.vm.ToValue(ctor)
-	if ctorObj, ok := ctorVal.(*goja.Object); ok {
+	if ctorObj, ok := ctorVal.(*jsvm.Object); ok {
 		// Without this, .name reads the wrapped Go closure's own derived
 		// name (e.g. "installSharedArrayBuffer.func1") instead of
 		// "SharedArrayBuffer" — confirmed directly, not assumed.
-		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue("SharedArrayBuffer"), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue("SharedArrayBuffer"), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 		_ = ctorObj.Set("prototype", proto)
-		_ = proto.DefineDataProperty("constructor", ctorVal, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = proto.DefineDataProperty("constructor", ctorVal, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagFalse)
 	}
 	g.Set("SharedArrayBuffer", ctorVal)
 }
 
 // atomicsElemKind maps a TypedArray's own constructor name (read via the
 // standard `.constructor.name` property every TypedArray exposes, rather
-// than any goja-internal introspection — there is no public API for the
-// latter) to its element size and signedness. Deliberately covers only the
+// than any introspection of the VM — there is no API for that) to its
+// element size and signedness. Deliberately covers only the
 // plain 8/16/32-bit integer kinds: BigInt64Array/BigUint64Array (64-bit) and
 // Uint8ClampedArray/Float32Array/Float64Array (not Atomics-eligible per
 // spec, or no confirmed 64-bit-counter need yet) are out of scope for this
@@ -340,12 +340,12 @@ func atomicsElemKind(ctorName string) (size int, signed, ok bool) {
 // (not wait/notify) on a plain ArrayBuffer too; this binding does not, since
 // the one confirmed need for Atomics at all IS cross-VM shared memory — a
 // same-VM-only caller has no reason to prefer it over plain indexing.
-func (b *binder) resolveAtomicTarget(ta, idx goja.Value) (sb *sharedBuffer, byteOff, size int, signed, ok bool) {
-	obj, isObj := ta.(*goja.Object)
+func (b *binder) resolveAtomicTarget(ta, idx jsvm.Value) (sb *sharedBuffer, byteOff, size int, signed, ok bool) {
+	obj, isObj := ta.(*jsvm.Object)
 	if !isObj {
 		return nil, 0, 0, false, false
 	}
-	bufObj, _ := obj.Get("buffer").(*goja.Object)
+	bufObj, _ := obj.Get("buffer").(*jsvm.Object)
 	if bufObj == nil {
 		return nil, 0, 0, false, false
 	}
@@ -354,7 +354,7 @@ func (b *binder) resolveAtomicTarget(ta, idx goja.Value) (sb *sharedBuffer, byte
 		return nil, 0, 0, false, false
 	}
 	ctorName := ""
-	if ctor, _ := obj.Get("constructor").(*goja.Object); ctor != nil {
+	if ctor, _ := obj.Get("constructor").(*jsvm.Object); ctor != nil {
 		ctorName = ctor.Get("name").String()
 	}
 	size, signed, ok = atomicsElemKind(ctorName)
@@ -371,7 +371,7 @@ func (b *binder) resolveAtomicTarget(ta, idx goja.Value) (sb *sharedBuffer, byte
 }
 
 // readElem/writeElem decode/encode one integer element at a byte offset,
-// using the platform's native byte order — the same order goja's own
+// using the platform's native byte order — the same order the VM's own
 // TypedArray element access uses internally, since this reads/writes the
 // identical underlying []byte a script's own `ta[i]` would.
 func readElem(data []byte, off, size int, signed bool) int64 {
@@ -412,7 +412,7 @@ func writeElem(data []byte, off, size int, v int64) {
 // atomicsTypeError reports the one error shape every Atomics.* op in this
 // binding throws for an unsupported target, naming the actual requirement
 // rather than leaving a caller to guess from a generic "not supported".
-func (b *binder) atomicsTypeError() goja.Value {
+func (b *binder) atomicsTypeError() jsvm.Value {
 	panic(b.vm.NewTypeError("Atomics: requires an Int8/Uint8/Int16/Uint16/Int32/Uint32 Array backed by a SharedArrayBuffer"))
 }
 
@@ -423,9 +423,9 @@ func (b *binder) atomicsTypeError() goja.Value {
 // mutex-per-buffer implementation is an internal detail a conformant script
 // cannot observe either way, matching what every modern real engine reports
 // for these sizes on common platforms.
-func (b *binder) installAtomics(g *goja.Object) {
+func (b *binder) installAtomics(g *jsvm.Object) {
 	a := b.vm.NewObject()
-	a.Set("load", func(call goja.FunctionCall) goja.Value {
+	a.Set("load", func(call jsvm.FunctionCall) jsvm.Value {
 		sb, off, size, signed, ok := b.resolveAtomicTarget(call.Argument(0), call.Argument(1))
 		if !ok {
 			return b.atomicsTypeError()
@@ -436,7 +436,7 @@ func (b *binder) installAtomics(g *goja.Object) {
 		sb.mu.Unlock()
 		return b.vm.ToValue(v)
 	})
-	a.Set("store", func(call goja.FunctionCall) goja.Value {
+	a.Set("store", func(call jsvm.FunctionCall) jsvm.Value {
 		sb, off, size, _, ok := b.resolveAtomicTarget(call.Argument(0), call.Argument(1))
 		if !ok {
 			return b.atomicsTypeError()
@@ -448,7 +448,7 @@ func (b *binder) installAtomics(g *goja.Object) {
 		sb.mu.Unlock()
 		return call.Argument(2)
 	})
-	a.Set("add", func(call goja.FunctionCall) goja.Value {
+	a.Set("add", func(call jsvm.FunctionCall) jsvm.Value {
 		sb, off, size, signed, ok := b.resolveAtomicTarget(call.Argument(0), call.Argument(1))
 		if !ok {
 			return b.atomicsTypeError()
@@ -461,7 +461,7 @@ func (b *binder) installAtomics(g *goja.Object) {
 		sb.mu.Unlock()
 		return b.vm.ToValue(old)
 	})
-	a.Set("compareExchange", func(call goja.FunctionCall) goja.Value {
+	a.Set("compareExchange", func(call jsvm.FunctionCall) jsvm.Value {
 		sb, off, size, signed, ok := b.resolveAtomicTarget(call.Argument(0), call.Argument(1))
 		if !ok {
 			return b.atomicsTypeError()
@@ -477,7 +477,7 @@ func (b *binder) installAtomics(g *goja.Object) {
 		sb.mu.Unlock()
 		return b.vm.ToValue(old)
 	})
-	a.Set("isLockFree", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
+	a.Set("isLockFree", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
 	a.Set("wait", b.atomicsWait)
 	a.Set("notify", b.atomicsNotify)
 	g.Set("Atomics", a)
@@ -485,7 +485,7 @@ func (b *binder) installAtomics(g *goja.Object) {
 
 // atomicsWait implements Atomics.wait(int32Array, index, value, timeout).
 // Blocks the CALLING GOROUTINE (this worker's own, by construction — see
-// jsWorker's own doc comment: one binder/goja.Runtime per goroutine) until a
+// jsWorker's own doc comment: one binder/jsvm.Runtime per goroutine) until a
 // matching Atomics.notify wakes it or timeout milliseconds elapse (undefined
 // timeout means wait forever, bounded only by the session's own JSTimeout
 // deadman via the watchdog's Interrupt, same as any other long-running
@@ -496,11 +496,11 @@ func (b *binder) installAtomics(g *goja.Object) {
 // Atomics.notify — on the sender's own event loop, a sibling worker, or
 // anywhere else — is always free to run regardless of how long this call
 // blocks.
-func (b *binder) atomicsWait(call goja.FunctionCall) goja.Value {
-	ta, _ := call.Argument(0).(*goja.Object)
+func (b *binder) atomicsWait(call jsvm.FunctionCall) jsvm.Value {
+	ta, _ := call.Argument(0).(*jsvm.Object)
 	var ctorName string
 	if ta != nil {
-		if ctor, _ := ta.Get("constructor").(*goja.Object); ctor != nil {
+		if ctor, _ := ta.Get("constructor").(*jsvm.Object); ctor != nil {
 			ctorName = ctor.Get("name").String()
 		}
 	}
@@ -512,7 +512,7 @@ func (b *binder) atomicsWait(call goja.FunctionCall) goja.Value {
 		panic(b.vm.NewTypeError("Atomics.wait requires an Int32Array backed by a SharedArrayBuffer"))
 	}
 	expect := int32(call.Argument(2).ToInteger())
-	hasTimeout := call.Argument(3) != nil && !goja.IsUndefined(call.Argument(3))
+	hasTimeout := call.Argument(3) != nil && !jsvm.IsUndefined(call.Argument(3))
 	var timeout time.Duration
 	if hasTimeout {
 		ms := call.Argument(3).ToFloat()
@@ -552,13 +552,13 @@ func (b *binder) atomicsWait(call goja.FunctionCall) goja.Value {
 // failing (not a registered SharedArrayBuffer view) reports 0 woken, per
 // spec, rather than throwing — notify on a non-shared buffer is a real,
 // defined (if useless) no-op, unlike wait which requires one.
-func (b *binder) atomicsNotify(call goja.FunctionCall) goja.Value {
+func (b *binder) atomicsNotify(call jsvm.FunctionCall) jsvm.Value {
 	sb, off, _, _, ok := b.resolveAtomicTarget(call.Argument(0), call.Argument(1))
 	if !ok {
 		return b.vm.ToValue(0)
 	}
 	count := int(^uint(0) >> 1) // max int: "wake everyone" default
-	if cv := call.Argument(2); cv != nil && !goja.IsUndefined(cv) {
+	if cv := call.Argument(2); cv != nil && !jsvm.IsUndefined(cv) {
 		n := cv.ToInteger()
 		if n < 0 {
 			n = 0

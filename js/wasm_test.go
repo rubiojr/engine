@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/go-webengine/engine/dom"
@@ -183,9 +183,9 @@ func TestToWasmValueI64RequiresBigInt(t *testing.T) {
 		if r == nil {
 			t.Fatal("expected a panic (TypeError) for a plain Number i64 argument, got none")
 		}
-		obj, ok := r.(*goja.Object)
+		obj, ok := r.(*jsvm.Object)
 		if !ok {
-			t.Fatalf("panic value = %T, want *goja.Object (a TypeError)", r)
+			t.Fatalf("panic value = %T, want *jsvm.Object (a TypeError)", r)
 		}
 		if name := obj.Get("name"); name == nil || name.String() != "TypeError" {
 			t.Errorf("panic .name = %v, want TypeError", name)
@@ -209,12 +209,12 @@ func TestToWasmValueI64AcceptsBigInt(t *testing.T) {
 	}
 }
 
-// newTestVM returns a bare goja runtime with just enough installed
-// (TypeError/BigInt are goja builtins, no DOM binding needed) for
+// newTestVM returns a bare runtime with just enough installed
+// (TypeError/BigInt are built in, no DOM binding needed) for
 // toWasmValue's own unit tests above.
-func newTestVM(t *testing.T) *goja.Runtime {
+func newTestVM(t *testing.T) *jsvm.Runtime {
 	t.Helper()
-	return goja.New()
+	return jsvm.New()
 }
 
 // TestMaxWasmModuleBytesResolution covers Options.MaxWasmModuleBytes'

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // Request and AbortSignal (Fetch Standard, "Request class"; DOM Standard,
@@ -28,43 +28,43 @@ import (
 
 // abortSignal is the state of one AbortSignal.
 type abortSignal struct {
-	obj       *goja.Object
+	obj       *jsvm.Object
 	listeners []abortListener
 }
 
 // abortListener is a listener for "abort" on a signal.
 type abortListener struct {
-	handler goja.Value
+	handler jsvm.Value
 	once    bool
 }
 
 // newAbortSignal builds an AbortSignal and the function that aborts it with
 // a reason, which does nothing once the signal is aborted.
-func (b *binder) newAbortSignal() (*goja.Object, func(reason goja.Value)) {
+func (b *binder) newAbortSignal() (*jsvm.Object, func(reason jsvm.Value)) {
 	o := b.vm.NewObject()
 	if p := b.protos["AbortSignal"]; p != nil {
 		_ = o.SetPrototype(p)
 	}
 	s := &abortSignal{obj: o}
 	o.Set("aborted", false)
-	o.Set("reason", goja.Undefined())
-	o.Set("onabort", goja.Null())
-	o.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("reason", jsvm.Undefined())
+	o.Set("onabort", jsvm.Null())
+	o.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() != "abort" || b.handlerFunc(call.Argument(1)) == nil {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		for _, l := range s.listeners {
 			if l.handler.SameAs(call.Argument(1)) {
-				return goja.Undefined()
+				return jsvm.Undefined()
 			}
 		}
-		opts, _ := call.Argument(2).(*goja.Object)
+		opts, _ := call.Argument(2).(*jsvm.Object)
 		s.listeners = append(s.listeners, abortListener{handler: call.Argument(1), once: optBool(opts, "once")})
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() != "abort" {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		for i, l := range s.listeners {
 			if l.handler.SameAs(call.Argument(1)) {
@@ -72,25 +72,25 @@ func (b *binder) newAbortSignal() (*goja.Object, func(reason goja.Value)) {
 				break
 			}
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("dispatchEvent", func(call goja.FunctionCall) goja.Value {
+	o.Set("dispatchEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		if eventType(call.Argument(0)) == "abort" {
 			b.fireAbort(s, call.Argument(0))
 		}
 		return b.vm.ToValue(true)
 	})
-	o.Set("throwIfAborted", func(goja.FunctionCall) goja.Value {
+	o.Set("throwIfAborted", func(jsvm.FunctionCall) jsvm.Value {
 		if o.Get("aborted").ToBoolean() {
-			panic(o.Get("reason")) // goja throws a Value a binding panics with
+			panic(o.Get("reason")) // a Value a binding panics with is thrown
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	abort := func(reason goja.Value) {
+	abort := func(reason jsvm.Value) {
 		if o.Get("aborted").ToBoolean() {
 			return
 		}
-		if reason == nil || goja.IsUndefined(reason) {
+		if reason == nil || jsvm.IsUndefined(reason) {
 			reason = b.domException("AbortError", "signal is aborted without reason")
 		}
 		o.Set("aborted", true)
@@ -104,7 +104,7 @@ func (b *binder) newAbortSignal() (*goja.Object, func(reason goja.Value)) {
 }
 
 // fireAbort calls a signal's onabort and then its listeners with ev.
-func (b *binder) fireAbort(s *abortSignal, ev goja.Value) {
+func (b *binder) fireAbort(s *abortSignal, ev jsvm.Value) {
 	if fn := b.handlerFunc(s.obj.Get("onabort")); fn != nil {
 		b.callSafely(fn, s.obj, ev)
 	}
@@ -118,8 +118,8 @@ func (b *binder) fireAbort(s *abortSignal, ev goja.Value) {
 			}
 		}
 		if fn := b.handlerFunc(l.handler); fn != nil {
-			this := goja.Value(s.obj)
-			if _, isFn := goja.AssertFunction(l.handler); !isFn {
+			this := jsvm.Value(s.obj)
+			if _, isFn := jsvm.AssertFunction(l.handler); !isFn {
 				this = l.handler
 			}
 			b.callSafely(fn, this, ev)
@@ -128,44 +128,44 @@ func (b *binder) fireAbort(s *abortSignal, ev goja.Value) {
 }
 
 // newAbortController builds an AbortController.
-func (b *binder) newAbortController() *goja.Object {
+func (b *binder) newAbortController() *jsvm.Object {
 	ctrl := b.vm.NewObject()
 	if p := b.protos["AbortController"]; p != nil {
 		_ = ctrl.SetPrototype(p)
 	}
 	signal, abort := b.newAbortSignal()
 	ctrl.Set("signal", signal)
-	ctrl.Set("abort", func(call goja.FunctionCall) goja.Value {
+	ctrl.Set("abort", func(call jsvm.FunctionCall) jsvm.Value {
 		abort(call.Argument(0))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return ctrl
 }
 
 // installAbortSignalStatics gives the AbortSignal constructor abort(),
 // timeout() and any(), which make a signal with no controller.
-func (b *binder) installAbortSignalStatics(g *goja.Object) {
+func (b *binder) installAbortSignalStatics(g *jsvm.Object) {
 	ctor := b.ctorOf(g, "AbortSignal")
 	if ctor == nil {
 		return
 	}
-	ctor.Set("abort", func(call goja.FunctionCall) goja.Value {
+	ctor.Set("abort", func(call jsvm.FunctionCall) jsvm.Value {
 		signal, abort := b.newAbortSignal()
 		abort(call.Argument(0))
 		return signal
 	})
 	// timeout(): the signal aborts when a timer of that delay runs, which
 	// here is as soon as the queue gets to it (see binder.clockAhead).
-	ctor.Set("timeout", func(call goja.FunctionCall) goja.Value {
+	ctor.Set("timeout", func(call jsvm.FunctionCall) jsvm.Value {
 		signal, abort := b.newAbortSignal()
 		delay := max(call.Argument(0).ToInteger(), 0)
-		fire := func(goja.FunctionCall) goja.Value {
+		fire := func(jsvm.FunctionCall) jsvm.Value {
 			abort(b.domException("TimeoutError", "signal timed out"))
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
-		if fn, ok := goja.AssertFunction(b.vm.ToValue(fire)); ok {
+		if fn, ok := jsvm.AssertFunction(b.vm.ToValue(fire)); ok {
 			b.nextID++
-			job := timerJob{id: b.nextID, fn: fn, self: goja.Undefined(), delay: delay}
+			job := timerJob{id: b.nextID, fn: fn, self: jsvm.Undefined(), delay: delay}
 			if b.opt.RealTimeTimers {
 				job.readyAt = time.Now().Add(time.Duration(delay) * time.Millisecond)
 			}
@@ -173,10 +173,10 @@ func (b *binder) installAbortSignalStatics(g *goja.Object) {
 		}
 		return signal
 	})
-	ctor.Set("any", func(call goja.FunctionCall) goja.Value {
+	ctor.Set("any", func(call jsvm.FunctionCall) jsvm.Value {
 		signal, abort := b.newAbortSignal()
-		b.vm.ForOf(call.Argument(0), func(v goja.Value) bool {
-			src, ok := v.(*goja.Object)
+		b.vm.ForOf(call.Argument(0), func(v jsvm.Value) bool {
+			src, ok := v.(*jsvm.Object)
 			if !ok {
 				return true
 			}
@@ -184,10 +184,10 @@ func (b *binder) installAbortSignalStatics(g *goja.Object) {
 				abort(src.Get("reason"))
 				return false
 			}
-			if add, ok := goja.AssertFunction(src.Get("addEventListener")); ok {
-				follow := func(goja.FunctionCall) goja.Value {
+			if add, ok := jsvm.AssertFunction(src.Get("addEventListener")); ok {
+				follow := func(jsvm.FunctionCall) jsvm.Value {
 					abort(src.Get("reason"))
-					return goja.Undefined()
+					return jsvm.Undefined()
 				}
 				_, _ = add(src, b.vm.ToValue("abort"), b.vm.ToValue(follow))
 			}
@@ -204,7 +204,7 @@ type requestState struct {
 	headers map[string]string
 	body    string
 	hasBody bool
-	signal  *goja.Object
+	signal  *jsvm.Object
 	// The members a script reads back and the engine does nothing with.
 	credentials, mode, cache, redirect, referrer, referrerPolicy, integrity string
 	keepalive                                                               bool
@@ -212,13 +212,13 @@ type requestState struct {
 
 // newRequest is new Request(input, init): input is a URL or another Request,
 // whose members are the defaults for what init does not give.
-func (b *binder) newRequest(call goja.ConstructorCall) *goja.Object {
+func (b *binder) newRequest(call jsvm.ConstructorCall) *jsvm.Object {
 	st := &requestState{
 		method: "GET", headers: map[string]string{},
 		credentials: "same-origin", mode: "cors", cache: "default", redirect: "follow", referrer: "about:client",
 	}
 	input := call.Argument(0)
-	if obj, ok := input.(*goja.Object); ok && b.requests[obj] != nil {
+	if obj, ok := input.(*jsvm.Object); ok && b.requests[obj] != nil {
 		from := *b.requests[obj]
 		from.headers = map[string]string{}
 		for k, v := range b.requests[obj].headers {
@@ -231,34 +231,34 @@ func (b *binder) newRequest(call goja.ConstructorCall) *goja.Object {
 			st.url = abs
 		}
 	}
-	if init, ok := call.Argument(1).(*goja.Object); ok {
-		if m := init.Get("method"); m != nil && !goja.IsUndefined(m) {
+	if init, ok := call.Argument(1).(*jsvm.Object); ok {
+		if m := init.Get("method"); m != nil && !jsvm.IsUndefined(m) {
 			st.method = normalizeMethod(m.String())
 		}
-		if h := init.Get("headers"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
+		if h := init.Get("headers"); h != nil && !jsvm.IsUndefined(h) && !jsvm.IsNull(h) {
 			st.headers = map[string]string{}
 			for k, v := range headerMapFromArg(b.vm, h) {
 				st.headers[strings.ToLower(k)] = v
 			}
 		}
-		if bd := init.Get("body"); bd != nil && !goja.IsUndefined(bd) {
+		if bd := init.Get("body"); bd != nil && !jsvm.IsUndefined(bd) {
 			st.body, st.hasBody = "", false
-			if !goja.IsNull(bd) {
+			if !jsvm.IsNull(bd) {
 				st.body, st.hasBody = bd.String(), true
 			}
 		}
-		if sig := init.Get("signal"); sig != nil && !goja.IsUndefined(sig) {
-			st.signal, _ = sig.(*goja.Object)
+		if sig := init.Get("signal"); sig != nil && !jsvm.IsUndefined(sig) {
+			st.signal, _ = sig.(*jsvm.Object)
 		}
 		for name, field := range map[string]*string{
 			"credentials": &st.credentials, "mode": &st.mode, "cache": &st.cache, "redirect": &st.redirect,
 			"referrer": &st.referrer, "referrerPolicy": &st.referrerPolicy, "integrity": &st.integrity,
 		} {
-			if v := init.Get(name); v != nil && !goja.IsUndefined(v) {
+			if v := init.Get(name); v != nil && !jsvm.IsUndefined(v) {
 				*field = v.String()
 			}
 		}
-		if v := init.Get("keepalive"); v != nil && !goja.IsUndefined(v) {
+		if v := init.Get("keepalive"); v != nil && !jsvm.IsUndefined(v) {
 			st.keepalive = v.ToBoolean()
 		}
 	}
@@ -280,7 +280,7 @@ func normalizeMethod(m string) string {
 
 // requestObject builds the Request object for st and records it, so that
 // fetch() and new Request() given the object find what it stands for.
-func (b *binder) requestObject(st *requestState) *goja.Object {
+func (b *binder) requestObject(st *requestState) *jsvm.Object {
 	if st.signal == nil {
 		st.signal, _ = b.newAbortSignal()
 	}
@@ -289,7 +289,7 @@ func (b *binder) requestObject(st *requestState) *goja.Object {
 		_ = o.SetPrototype(b.requestProto)
 	}
 	if b.requests == nil {
-		b.requests = map[*goja.Object]*requestState{}
+		b.requests = map[*jsvm.Object]*requestState{}
 	}
 	b.requests[o] = st
 	o.Set("url", st.url)
@@ -305,20 +305,20 @@ func (b *binder) requestObject(st *requestState) *goja.Object {
 	o.Set("integrity", st.integrity)
 	o.Set("keepalive", st.keepalive)
 	o.Set("destination", "")
-	o.Set("body", goja.Null())
+	o.Set("body", jsvm.Null())
 	o.Set("bodyUsed", false)
-	o.Set("text", func(goja.FunctionCall) goja.Value { return b.resolved(b.vm.ToValue(st.body)) })
-	o.Set("json", func(goja.FunctionCall) goja.Value {
+	o.Set("text", func(jsvm.FunctionCall) jsvm.Value { return b.resolved(b.vm.ToValue(st.body)) })
+	o.Set("json", func(jsvm.FunctionCall) jsvm.Value {
 		v, err := b.jsonParse(st.body)
 		if err != nil {
 			return b.rejected(b.vm.NewTypeError("invalid json: " + err.Error()))
 		}
 		return b.resolved(v)
 	})
-	o.Set("arrayBuffer", func(goja.FunctionCall) goja.Value {
+	o.Set("arrayBuffer", func(jsvm.FunctionCall) jsvm.Value {
 		return b.resolved(b.vm.ToValue(b.vm.NewArrayBuffer([]byte(st.body))))
 	})
-	o.Set("clone", func(goja.FunctionCall) goja.Value {
+	o.Set("clone", func(jsvm.FunctionCall) jsvm.Value {
 		c := *st
 		c.headers = map[string]string{}
 		for k, v := range st.headers {
@@ -332,13 +332,13 @@ func (b *binder) requestObject(st *requestState) *goja.Object {
 // fetchRequest returns what fetch(input, init) is to request: input's own
 // members when it is a Request, overridden by what init gives, and the
 // signal that may already have given the request up.
-func (b *binder) fetchRequest(input, init goja.Value) (url, method string, headers map[string]string, body string, signal *goja.Object) {
-	initObj, _ := init.(*goja.Object)
+func (b *binder) fetchRequest(input, init jsvm.Value) (url, method string, headers map[string]string, body string, signal *jsvm.Object) {
+	initObj, _ := init.(*jsvm.Object)
 	if initObj != nil {
-		signal, _ = initObj.Get("signal").(*goja.Object)
+		signal, _ = initObj.Get("signal").(*jsvm.Object)
 	}
 	var st *requestState
-	if obj, ok := input.(*goja.Object); ok {
+	if obj, ok := input.(*jsvm.Object); ok {
 		st = b.requests[obj]
 	}
 	if st == nil {
@@ -351,17 +351,17 @@ func (b *binder) fetchRequest(input, init goja.Value) (url, method string, heade
 	}
 	// A script changes a request's headers through its Headers object, so
 	// that is where they are read from.
-	headers = headerMapFromArg(b.vm, input.(*goja.Object).Get("headers"))
+	headers = headerMapFromArg(b.vm, input.(*jsvm.Object).Get("headers"))
 	if initObj == nil {
 		return
 	}
-	if m := initObj.Get("method"); m != nil && !goja.IsUndefined(m) {
+	if m := initObj.Get("method"); m != nil && !jsvm.IsUndefined(m) {
 		method = m.String()
 	}
-	if bd := initObj.Get("body"); bd != nil && !goja.IsUndefined(bd) && !goja.IsNull(bd) {
+	if bd := initObj.Get("body"); bd != nil && !jsvm.IsUndefined(bd) && !jsvm.IsNull(bd) {
 		body = bd.String()
 	}
-	if h := initObj.Get("headers"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
+	if h := initObj.Get("headers"); h != nil && !jsvm.IsUndefined(h) && !jsvm.IsNull(h) {
 		headers = headerMapFromArg(b.vm, h)
 	}
 	return

@@ -6,7 +6,7 @@ package js
 import (
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -21,7 +21,7 @@ import (
 // polyfill layer throws `Cannot read property 'prototype' of undefined` before
 // any app code runs.
 //
-// installInterfaces builds the standard interfaces as real goja constructables
+// installInterfaces builds the standard interfaces as real constructors
 // with correct prototype chains (HTMLElement → Element → Node → EventTarget →
 // Object, Text → CharacterData → Node, MouseEvent → UIEvent → Event, …), exposes
 // them as globals, and records each interface's `.prototype` so wrap() can stamp
@@ -216,8 +216,8 @@ var svgTags = map[string]bool{
 
 // installInterfaces builds the interface constructor hierarchy, wires the globals,
 // and records the prototypes for wrap() to stamp onto DOM wrappers.
-func (b *binder) installInterfaces(g *goja.Object) {
-	b.protos = map[string]*goja.Object{}
+func (b *binder) installInterfaces(g *jsvm.Object) {
+	b.protos = map[string]*jsvm.Object{}
 	objProto := b.objectPrototype()
 
 	for _, spec := range interfaceHierarchy {
@@ -233,7 +233,7 @@ func (b *binder) installInterfaces(g *goja.Object) {
 		}
 		ctor := b.newInterfaceCtor(spec.name, proto)
 		_ = ctor.Set("prototype", proto)
-		_ = proto.DefineDataProperty("constructor", ctor, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+		_ = proto.DefineDataProperty("constructor", ctor, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagTrue)
 		b.protos[spec.name] = proto
 		g.Set(spec.name, ctor)
 	}
@@ -253,10 +253,10 @@ func (b *binder) installInterfaces(g *goja.Object) {
 	// EventTarget.prototype gets the three listener methods so a synthetic
 	// `new EventTarget()` (core-js's AbortSignal base) is callable.
 	if etp := b.protos["EventTarget"]; etp != nil {
-		noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+		noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 		etp.Set("addEventListener", noop)
 		etp.Set("removeEventListener", noop)
-		etp.Set("dispatchEvent", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
+		etp.Set("dispatchEvent", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
 	}
 }
 
@@ -267,19 +267,19 @@ func (b *binder) installInterfaces(g *goja.Object) {
 // spec exposes in every script context, not a DOM-specific interface, and
 // opfs.go's own domException helper (shared by both the main document and
 // every Worker) relies on it being there either way.
-func (b *binder) installDOMExceptionOnly(g *goja.Object) {
+func (b *binder) installDOMExceptionOnly(g *jsvm.Object) {
 	proto := b.vm.NewObject()
 	_ = proto.SetPrototype(b.objectPrototype())
 	ctor := b.newInterfaceCtor("DOMException", proto)
 	_ = ctor.Set("prototype", proto)
-	_ = proto.DefineDataProperty("constructor", ctor, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = proto.DefineDataProperty("constructor", ctor, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagTrue)
 	g.Set("DOMException", ctor)
 }
 
 // objectPrototype returns the runtime's Object.prototype (root of every chain).
-func (b *binder) objectPrototype() *goja.Object {
-	if oc, ok := b.vm.GlobalObject().Get("Object").(*goja.Object); ok {
-		if p, ok := oc.Get("prototype").(*goja.Object); ok {
+func (b *binder) objectPrototype() *jsvm.Object {
+	if oc, ok := b.vm.GlobalObject().Get("Object").(*jsvm.Object); ok {
+		if p, ok := oc.Get("prototype").(*jsvm.Object); ok {
 			return p
 		}
 	}
@@ -287,30 +287,30 @@ func (b *binder) objectPrototype() *goja.Object {
 }
 
 // ctorOf returns the constructor object previously set as global name.
-func (b *binder) ctorOf(g *goja.Object, name string) *goja.Object {
-	if c, ok := g.Get(name).(*goja.Object); ok {
+func (b *binder) ctorOf(g *jsvm.Object, name string) *jsvm.Object {
+	if c, ok := g.Get(name).(*jsvm.Object); ok {
 		return c
 	}
 	return nil
 }
 
-// newInterfaceCtor builds the goja constructable for one interface. A
+// newInterfaceCtor builds the constructor for one interface. A
 // structural interface's constructor is constructElement (customelements.go):
-// it keeps the object goja allocated, so that `class C extends X {}` and
+// it keeps the object the VM allocated, so that `class C extends X {}` and
 // `new X()` both yield an instance with the right prototype, unless the class
 // being constructed is a custom element's, which gets the element itself to
 // build on. DOMException, CSSStyleSheet and the Event family populate the
 // instance with their real fields.
-func (b *binder) newInterfaceCtor(name string, proto *goja.Object) *goja.Object {
-	var fn func(goja.ConstructorCall) *goja.Object
+func (b *binder) newInterfaceCtor(name string, proto *jsvm.Object) *jsvm.Object {
+	var fn func(jsvm.ConstructorCall) *jsvm.Object
 	switch {
 	case name == "DOMException":
-		fn = func(call goja.ConstructorCall) *goja.Object {
+		fn = func(call jsvm.ConstructorCall) *jsvm.Object {
 			return b.constructDOMException(call, proto)
 		}
 	case name == "CSSStyleSheet":
 		// new CSSStyleSheet(): a sheet of its own rules (see stylesheet.go).
-		fn = func(call goja.ConstructorCall) *goja.Object {
+		fn = func(call jsvm.ConstructorCall) *jsvm.Object {
 			o := call.This
 			if o == nil {
 				o = b.vm.CreateObject(proto)
@@ -319,7 +319,7 @@ func (b *binder) newInterfaceCtor(name string, proto *goja.Object) *goja.Object 
 			return o
 		}
 	case b.isEventInterface(name):
-		fn = func(call goja.ConstructorCall) *goja.Object {
+		fn = func(call jsvm.ConstructorCall) *jsvm.Object {
 			o := call.This
 			if o == nil {
 				o = b.vm.CreateObject(proto)
@@ -330,7 +330,7 @@ func (b *binder) newInterfaceCtor(name string, proto *goja.Object) *goja.Object 
 	default:
 		fn = b.constructElement
 	}
-	return b.vm.ToValue(fn).(*goja.Object)
+	return b.vm.ToValue(fn).(*jsvm.Object)
 }
 
 // isEventInterface reports whether name is in the Event constructor family.
@@ -349,24 +349,24 @@ func (b *binder) isEventInterface(name string) bool {
 
 // constructDOMException builds a DOMException instance (message/name/code) on the
 // (possibly subclassed) instance, matching the legacy code table.
-func (b *binder) constructDOMException(call goja.ConstructorCall, proto *goja.Object) *goja.Object {
+func (b *binder) constructDOMException(call jsvm.ConstructorCall, proto *jsvm.Object) *jsvm.Object {
 	o := call.This
 	if o == nil {
 		o = b.vm.CreateObject(proto)
 	}
 	message := ""
-	if a := call.Argument(0); !goja.IsUndefined(a) {
+	if a := call.Argument(0); !jsvm.IsUndefined(a) {
 		message = a.String()
 	}
 	exName := "Error"
-	if a := call.Argument(1); !goja.IsUndefined(a) && !goja.IsNull(a) {
+	if a := call.Argument(1); !jsvm.IsUndefined(a) && !jsvm.IsNull(a) {
 		exName = a.String()
 	}
 	o.Set("message", message)
 	o.Set("name", exName)
 	o.Set("code", domExceptionCodes[exName]) // 0 when the name has no legacy code
 	o.Set("stack", "")
-	o.Set("toString", func(goja.FunctionCall) goja.Value {
+	o.Set("toString", func(jsvm.FunctionCall) jsvm.Value {
 		if message == "" {
 			return b.vm.ToValue(exName)
 		}
@@ -377,46 +377,46 @@ func (b *binder) constructDOMException(call goja.ConstructorCall, proto *goja.Ob
 
 // populateEvent fills o with the fields for an Event of the given interface,
 // applying the init dict. It is the shared body for the whole Event family.
-func (b *binder) populateEvent(o *goja.Object, typ string, init goja.Value, iface string) {
+func (b *binder) populateEvent(o *jsvm.Object, typ string, init jsvm.Value, iface string) {
 	o.Set("type", typ)
 	o.Set("bubbles", false)
 	o.Set("cancelable", false)
 	o.Set("composed", false)
 	o.Set("defaultPrevented", false)
-	o.Set("target", goja.Null())
-	o.Set("currentTarget", goja.Null())
-	o.Set("srcElement", goja.Null())
+	o.Set("target", jsvm.Null())
+	o.Set("currentTarget", jsvm.Null())
+	o.Set("srcElement", jsvm.Null())
 	o.Set("eventPhase", 0)
 	o.Set("timeStamp", 0)
 	o.Set("isTrusted", false)
 	o.Set("returnValue", true)
 	o.Set("cancelBubble", false)
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
-	o.Set("preventDefault", func(goja.FunctionCall) goja.Value {
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
+	o.Set("preventDefault", func(jsvm.FunctionCall) jsvm.Value {
 		o.Set("defaultPrevented", true)
 		o.Set("returnValue", false)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	o.Set("stopPropagation", noop)
 	o.Set("stopImmediatePropagation", noop)
-	o.Set("composedPath", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	o.Set("initEvent", func(call goja.FunctionCall) goja.Value {
+	o.Set("composedPath", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	o.Set("initEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		o.Set("type", call.Argument(0).String())
 		o.Set("bubbles", call.Argument(1).ToBoolean())
 		o.Set("cancelable", call.Argument(2).ToBoolean())
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	applyEventInit(o, init)
 
 	// Interface-specific fields the hydration layer reads.
-	obj, hasInit := init.(*goja.Object)
-	getInit := func(k string) goja.Value {
+	obj, hasInit := init.(*jsvm.Object)
+	getInit := func(k string) jsvm.Value {
 		if hasInit {
 			if v := obj.Get(k); v != nil {
 				return v
 			}
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 	switch iface {
 	case "CustomEvent":
@@ -461,7 +461,7 @@ func (b *binder) populateEvent(o *goja.Object, typ string, init goja.Value, ifac
 }
 
 // protoForNode returns the interface prototype a wrapper for n should carry.
-func (b *binder) protoForNode(n *dom.Node) *goja.Object {
+func (b *binder) protoForNode(n *dom.Node) *jsvm.Object {
 	if b.protos == nil {
 		return nil
 	}
@@ -479,7 +479,7 @@ func (b *binder) protoForNode(n *dom.Node) *goja.Object {
 
 // protoForTag resolves an element tag to its interface prototype, falling back to
 // HTMLElement (SVG tags use SVGElement).
-func (b *binder) protoForTag(tag string) *goja.Object {
+func (b *binder) protoForTag(tag string) *jsvm.Object {
 	t := strings.ToLower(tag)
 	if svgTags[t] {
 		if p := b.protos["SVGElement"]; p != nil {
@@ -496,29 +496,29 @@ func (b *binder) protoForTag(tag string) *goja.Object {
 
 // --- init-dict coercion helpers ---------------------------------------------
 
-func orNull(v goja.Value) goja.Value {
-	if v == nil || goja.IsUndefined(v) {
-		return goja.Null()
+func orNull(v jsvm.Value) jsvm.Value {
+	if v == nil || jsvm.IsUndefined(v) {
+		return jsvm.Null()
 	}
 	return v
 }
 
-func strOr(v goja.Value) string {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+func strOr(v jsvm.Value) string {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return ""
 	}
 	return v.String()
 }
 
-func numOr(v goja.Value, def int64) int64 {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+func numOr(v jsvm.Value, def int64) int64 {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return def
 	}
 	return v.ToInteger()
 }
 
-func boolOr(v goja.Value) bool {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+func boolOr(v jsvm.Value) bool {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return false
 	}
 	return v.ToBoolean()

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // renderWGSL is engine#415 M7's own minimal vertex+fragment pair: an
@@ -2422,7 +2422,7 @@ func TestCopyTextureToBufferOutOfBoundsRejected(t *testing.T) {
 
 // TestGPUCreateTextureMissingSizeRejected proves a descriptor with no
 // "size" key at all — gpuReadExtent's own non-object input (v is
-// undefined, not a *goja.Object) — resolves to the zero extent rather
+// undefined, not a *jsvm.Object) — resolves to the zero extent rather
 // than panicking on a nil object, and that zero extent is then rejected
 // by createTexture's own size.width/height>0 check, exactly like an
 // explicit zero size would be.
@@ -2456,7 +2456,7 @@ func TestGPUCreateTextureMissingSizeRejected(t *testing.T) {
 // TestGPUQueueWriteTextureNumericOriginTreatedAsZero proves
 // gpuIsZeroOrigin's own non-object branch: an origin that is not an
 // object at all (here the plain number 0, never a dict or sequence) is
-// not a *goja.Object, so the type assertion fails and gpuIsZeroOrigin
+// not a *jsvm.Object, so the type assertion fails and gpuIsZeroOrigin
 // reports it as the zero origin by default, letting the write through —
 // the write must still land for real, not be silently skipped.
 func TestGPUQueueWriteTextureNumericOriginTreatedAsZero(t *testing.T) {
@@ -2661,7 +2661,7 @@ func TestGPUBeginRenderPassClearValueDictFormVisibleWithoutDraw(t *testing.T) {
 // TestGPUBeginRenderPassClearValueNonObjectDefaultsToZero proves
 // gpuReadColor's own non-object branch: a clearValue that is not an
 // object at all (here the plain number 5, never a dict or sequence) is
-// not a *goja.Object, so the type assertion fails and gpuReadColor
+// not a *jsvm.Object, so the type assertion fails and gpuReadColor
 // returns the zero colour by default, rather than panicking on a nil
 // object or silently using 5. Same no-draw trick as the dict-form test
 // above makes the actual clear colour observable.
@@ -2812,7 +2812,7 @@ func TestGPUCopyTextureToBufferRegistrationGuarded(t *testing.T) {
 // crashed this whole test binary with an unrecovered nil-pointer panic,
 // not merely fail an assertion.
 func TestGPUReadExtentMissingHeightDefaultsToOne(t *testing.T) {
-	vm := goja.New()
+	vm := jsvm.New()
 	obj := vm.NewObject()
 	obj.Set("width", 4)
 	got := gpuReadExtent(obj)
@@ -2826,7 +2826,7 @@ func TestGPUReadExtentMissingHeightDefaultsToOne(t *testing.T) {
 // gpuReadExtent's sequence-form counterpart: obj.Get("1")/obj.Get("2")
 // absent (a short array) must default to 1, not nil-deref.
 func TestGPUReadExtentSequenceFormMissingTrailingDefaultsToOne(t *testing.T) {
-	vm := goja.New()
+	vm := jsvm.New()
 	obj := vm.NewObject()
 	obj.Set("0", 4)
 	got := gpuReadExtent(obj)
@@ -2852,7 +2852,7 @@ func TestGPUReadColorMissingGBADefaultToZero(t *testing.T) {
 			t.Fatalf("gpuReadColor({r:5}) panicked: %v", r)
 		}
 	}()
-	vm := goja.New()
+	vm := jsvm.New()
 	obj := vm.NewObject()
 	obj.Set("r", 5.0)
 	got := gpuReadColor(obj)
@@ -2873,7 +2873,7 @@ func TestGPUReadColorSequenceFormMissingTrailingDefaultsToZero(t *testing.T) {
 			t.Fatalf("gpuReadColor([5]) panicked: %v", r)
 		}
 	}()
-	vm := goja.New()
+	vm := jsvm.New()
 	obj := vm.NewObject()
 	obj.Set("0", 5.0)
 	got := gpuReadColor(obj)
@@ -2886,10 +2886,10 @@ func TestGPUReadColorSequenceFormMissingTrailingDefaultsToZero(t *testing.T) {
 // TestGPUReadColorExplicitUndefinedGDefaultsToZero is
 // TestGPUReadColorMissingGBADefaultToZero's explicit-undefined
 // counterpart (engine#447 review, mutsweep gap on gpuGetFloat's
-// `v == nil || goja.IsUndefined(v)` guard at webgpu.go:1693): a property
+// `v == nil || jsvm.IsUndefined(v)` guard at webgpu.go:1693): a property
 // set to the literal value `undefined` is NOT the Go nil that a merely
 // absent property produces — obj.Get("g") instead returns a non-nil
-// goja.Value for which goja.IsUndefined(v) is true. Without the
+// jsvm.Value for which jsvm.IsUndefined(v) is true. Without the
 // IsUndefined half of the guard, gpuGetFloat would call ToFloat() on
 // that value instead of defaulting to 0. vm.NewObject()+Set never
 // produces this shape (Set always assigns a concrete value), so this
@@ -2901,7 +2901,7 @@ func TestGPUReadColorExplicitUndefinedGDefaultsToZero(t *testing.T) {
 			t.Fatalf("gpuReadColor({r:5, g:undefined, a:2.5}) panicked: %v", r)
 		}
 	}()
-	vm := goja.New()
+	vm := jsvm.New()
 	v, err := vm.RunString(`({r: 5, g: undefined, a: 2.5})`)
 	if err != nil {
 		t.Fatalf("RunString: %v", err)

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -283,7 +283,7 @@ func TestSessionRunPendingReportsPendingScriptAppendedDuringDrainTimers(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	fn, ok := goja.AssertFunction(fnVal)
+	fn, ok := jsvm.AssertFunction(fnVal)
 	if !ok {
 		t.Fatal("expected a callable function value")
 	}

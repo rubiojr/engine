@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package js runs a page's JavaScript against a minimal but real DOM binding on
-// a pure-Go goja ECMAScript runtime. It is deliberately not a full WHATWG
+// a pure-Go ECMAScript runtime (internal/jsvm, over ekuma). It is
+// deliberately not a full WHATWG
 // implementation: the goal is progressive-enhancement and light hydration —
 // class toggling, attribute/style mutation, small tree edits — so that the
 // subsequent CSS cascade and layout see what a real browser would.
@@ -23,8 +24,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
 	"github.com/go-macos/metal"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/tetratelabs/wazero"
 
 	"github.com/go-webengine/engine/dom"
@@ -44,6 +45,12 @@ type Options struct {
 	Ctx context.Context
 	// Timeout is the total wall-clock budget for all scripts and drained timers.
 	// Zero selects DefaultTimeout.
+	//
+	// A script that is still running when the budget is spent, or when Ctx
+	// is cancelled, is stopped, and it is the last JavaScript of the
+	// session: the VM cannot go on after a script was stopped half way. The
+	// document stays as the scripts left it. A session that is idle at
+	// that moment goes on, and can still dispatch events.
 	Timeout time.Duration
 	// ViewportWidth / ViewportHeight back window.innerWidth / innerHeight.
 	ViewportWidth  int
@@ -167,8 +174,8 @@ type Result struct {
 // timerJob is a queued callback from setTimeout/setInterval/requestAnimationFrame/etc.
 type timerJob struct {
 	id    int64 // 0 for a job clearTimeout/clearInterval can never target (queueMicrotask, rAF, …)
-	fn    goja.Callable
-	self  goja.Value
+	fn    jsvm.Callable
+	self  jsvm.Value
 	delay int64 // requested delay in ms (setTimeout/setInterval only; 0 otherwise)
 	// repeat marks a setInterval job: drainTimers re-queues it (same id) after
 	// it runs, instead of letting it drop like every other (one-shot) job.
@@ -193,15 +200,15 @@ type timerJob struct {
 
 // binder holds the runtime and all live state for one page execution.
 type binder struct {
-	vm    *goja.Runtime
+	vm    *jsvm.Runtime
 	root  *dom.Node // the Document node
 	opt   Options
-	cache map[*dom.Node]*goja.Object
+	cache map[*dom.Node]*jsvm.Object
 
 	// protos maps each DOM/BOM interface name (HTMLElement, Text, Event, …) to its
 	// `.prototype`, built by installInterfaces. wrap() stamps a node wrapper with
 	// the matching one so `el instanceof HTMLElement` holds and subclassing works.
-	protos map[string]*goja.Object
+	protos map[string]*jsvm.Object
 
 	windowNode *dom.Node // sentinel node keying window-level listeners
 	docNode    *dom.Node // sentinel node keying document-level listeners
@@ -212,7 +219,7 @@ type binder struct {
 	// registered listener under the hood (see setOnHandler) so dispatch needs
 	// no separate code path; this map exists only so a reassignment can find
 	// and remove the PREVIOUS handler before adding the new one.
-	onHandlers map[*dom.Node]map[string]goja.Value
+	onHandlers map[*dom.Node]map[string]jsvm.Value
 
 	jobs   []timerJob
 	nextID int64
@@ -261,7 +268,7 @@ type binder struct {
 	// endTask reports; reporting is set while it does, and rejectionsLogged
 	// counts the lines it has logged. See rejections.go.
 	depth            int
-	unhandled        []*goja.Promise
+	unhandled        []*jsvm.Promise
 	reporting        bool
 	rejectionsLogged int
 	cookie           string
@@ -278,14 +285,14 @@ type binder struct {
 	// own cache-and-check idiom, `canvas.getContext("2d") || canvas.getContext("2d")`,
 	// otherwise silently loses whatever a page's own closure captured from
 	// the first call). See canvas.go.
-	canvasCtx map[*dom.Node]*goja.Object
+	canvasCtx map[*dom.Node]*jsvm.Object
 	// iframeDoc/iframeWin cache an <iframe>'s own contentDocument/
 	// contentWindow object, keyed by the iframe's node — same identity
 	// requirement and reason as canvasCtx above (a script comparing
 	// `f.contentDocument === f.contentDocument` must see it hold). See
 	// iframe.go.
-	iframeDoc map[*dom.Node]*goja.Object
-	iframeWin map[*dom.Node]*goja.Object
+	iframeDoc map[*dom.Node]*jsvm.Object
+	iframeWin map[*dom.Node]*jsvm.Object
 	// executed records which <script> elements have already run, so a settle pass
 	// runs only scripts injected since the previous pass (in document order),
 	// never re-running a script.
@@ -304,7 +311,7 @@ type binder struct {
 	// that option is set; never cleared, since a page signalling done more
 	// than once still means "done" (the FIRST signal is what matters).
 	pageDone       bool
-	pageDoneResult goja.Value
+	pageDoneResult jsvm.Value
 
 	// scrollPos holds each element's own script-set scrollTop/scrollLeft, so
 	// a script that sets one reads the same value back — this engine has no
@@ -338,24 +345,24 @@ type binder struct {
 	ceFailed       map[*dom.Node]bool
 	ceStack        []ceConstruction
 	ceWaiters      map[string]*ceWaiter
-	ceUnshadow     goja.Callable
+	ceUnshadow     jsvm.Callable
 	// pendingLinks has the <link> elements a script inserted and has not
 	// been told the load of yet: see fireLinkLoads.
 	pendingLinks []*dom.Node
 	// requests has what each Request object a script made stands for, and
 	// requestProto is Request.prototype (see request.go).
-	requests     map[*goja.Object]*requestState
-	requestProto *goja.Object
+	requests     map[*jsvm.Object]*requestState
+	requestProto *jsvm.Object
 	// sheetCache has the CSSStyleSheet object of each <style> element that
 	// was asked for its sheet, and adoptedSheets what the document's
 	// adoptedStyleSheets was last set to (see stylesheet.go).
-	sheetCache    map[*dom.Node]*goja.Object
-	adoptedSheets goja.Value
+	sheetCache    map[*dom.Node]*jsvm.Object
+	adoptedSheets jsvm.Value
 	// shadowCache caches each ShadowRoot's own JS wrapper by pointer, the
 	// same identity-preserving role b.cache plays for *dom.Node (el.shadowRoot
 	// read twice, or compared against attachShadow()'s own return value, must
 	// be the same object).
-	shadowCache map[*dom.ShadowRoot]*goja.Object
+	shadowCache map[*dom.ShadowRoot]*jsvm.Object
 
 	// wasmRuntime is created lazily (see wasmRT) on the first WebAssembly
 	// call a page actually makes, so a page that never touches WebAssembly
@@ -407,15 +414,15 @@ type binder struct {
 	// go-wasmcontainers' own confirmed shape (go-gfx/webgpu's
 	// record_js.go creates and consumes its own Blob entirely inside one
 	// Worker).
-	blobs    map[*goja.Object][]byte
+	blobs    map[*jsvm.Object][]byte
 	blobURLs map[string][]byte
 	// searchParamsKey is the symbol a URLSearchParams object keeps its
 	// list of pairs under; nil until the first one is made.
-	searchParamsKey *goja.Symbol
+	searchParamsKey *jsvm.Symbol
 	// wasmModules caches each WebAssembly.Module JS wrapper's underlying
 	// state (compiled form + isShared) by object identity — see
 	// wasmModuleState/wrapWasmModule in wasm.go.
-	wasmModules map[*goja.Object]wasmModuleState
+	wasmModules map[*jsvm.Object]wasmModuleState
 	// wasmModuleProto/wasmInstanceProto/wasmMemoryProto cache this VM's own
 	// WebAssembly.Module.prototype / WebAssembly.Instance.prototype /
 	// WebAssembly.Memory.prototype (built once, lazily, by
@@ -426,7 +433,7 @@ type binder struct {
 	// Go's own wasm_exec.js does `instance instanceof WebAssembly.Instance`,
 	// and their own runtime/browser/worker.js does `!(memory instanceof
 	// WebAssembly.Memory)` to validate a guest's exported memory.
-	wasmModuleProto, wasmInstanceProto, wasmMemoryProto *goja.Object
+	wasmModuleProto, wasmInstanceProto, wasmMemoryProto *jsvm.Object
 
 	// workers holds every live `new Worker(url)` this binder created — see
 	// worker.go. Nil for the overwhelming majority of pages that never touch
@@ -455,18 +462,18 @@ type binder struct {
 	// into this VM from an incoming postMessage. forgetSharedBuffers (called
 	// from Session.Close/stopWorkers) uses this to remove exactly this
 	// binder's own entries, nothing more, when the render/worker ends.
-	ownedSharedBuffers []*goja.Object
+	ownedSharedBuffers []*jsvm.Object
 	// sabProto caches this VM's own SharedArrayBuffer.prototype (atomics.go's
 	// sharedArrayBufferPrototype) — built once, lazily, the first time a
 	// SharedArrayBuffer wrapper is ever created or reconstructed in this VM.
-	sabProto *goja.Object
+	sabProto *jsvm.Object
 
 	// ownedWasmMemories holds every `new WebAssembly.Memory(...)` wrapper
 	// object THIS binder's own VM registered in the package-level
 	// wasmMemoryRegistry (wasm.go) — mirrors ownedSharedBuffers exactly, one
 	// registry/cleanup pair per kind of cross-VM-shareable object. Cleaned
 	// up by forgetWasmMemories (Session.Close/stopWorkers).
-	ownedWasmMemories []*goja.Object
+	ownedWasmMemories []*jsvm.Object
 
 	// gpuDevices holds every *metal.Device this binder's own
 	// navigator.gpu.requestAdapter() calls have created (webgpu.go), so
@@ -480,29 +487,29 @@ type binder struct {
 	// VM created to its real Go-level state (webgpu.go's gpuBufferState) —
 	// see wrapGPUBuffer's own doc comment for why this is a registry by
 	// object identity rather than state threaded through the JS surface.
-	gpuBuffers map[*goja.Object]*gpuBufferState
+	gpuBuffers map[*jsvm.Object]*gpuBufferState
 	// gpuShaderModules/gpuComputePipelines/gpuBindGroupLayouts/gpuBindGroups/
 	// gpuCommandBuffers are the same by-object-identity registry shape as
 	// gpuBuffers, one per WebGPU object kind webgpu.go's compute pipeline
 	// surface needs to recover real Go-level state from a JS object alone.
-	gpuShaderModules    map[*goja.Object]*gpuShaderModuleState
-	gpuComputePipelines map[*goja.Object]*gpuComputePipelineState
-	gpuBindGroupLayouts map[*goja.Object]*gpuBindGroupLayoutInfo
-	gpuBindGroups       map[*goja.Object]*gpuBindGroupInfo
-	gpuCommandBuffers   map[*goja.Object]*gpuCommandEncoderState
+	gpuShaderModules    map[*jsvm.Object]*gpuShaderModuleState
+	gpuComputePipelines map[*jsvm.Object]*gpuComputePipelineState
+	gpuBindGroupLayouts map[*jsvm.Object]*gpuBindGroupLayoutInfo
+	gpuBindGroups       map[*jsvm.Object]*gpuBindGroupInfo
+	gpuCommandBuffers   map[*jsvm.Object]*gpuCommandEncoderState
 	// gpuPipelineLayouts maps a device.createPipelineLayout() object to
 	// its own ordered bindGroupLayouts — see gpuCreatePipelineLayout's own
 	// doc comment (webgpu.go).
-	gpuPipelineLayouts map[*goja.Object][]*goja.Object
+	gpuPipelineLayouts map[*jsvm.Object][]*jsvm.Object
 	// gpuTextures/gpuTextureViews/gpuRenderPipelines are the same
 	// by-object-identity registry shape as gpuBuffers, for engine#415's
 	// render-pipeline surface (webgpu.go): a GPUTextureView shares its
 	// GPUTexture's own gpuTextureState (a view never has independent
 	// state of its own in this binding's restricted, single-mip/
 	// single-layer scope — see gpuTextureCreateView's own doc comment).
-	gpuTextures        map[*goja.Object]*gpuTextureState
-	gpuTextureViews    map[*goja.Object]*gpuTextureState
-	gpuRenderPipelines map[*goja.Object]*gpuRenderPipelineState
+	gpuTextures        map[*jsvm.Object]*gpuTextureState
+	gpuTextureViews    map[*jsvm.Object]*gpuTextureState
+	gpuRenderPipelines map[*jsvm.Object]*gpuRenderPipelineState
 	// gpuErrorScopes is one GPUDevice's own error-scope stack and
 	// "uncapturederror" listener, keyed by the *metal.Device it wraps —
 	// see gpuErrorScopeState/gpuGuard's own doc comments (webgpu.go) for
@@ -511,7 +518,7 @@ type binder struct {
 	// gpuErrorProtos caches each GPU error class's own .prototype (built
 	// once per binder/VM, by class name) — see newGPUError's own doc
 	// comment (webgpu.go).
-	gpuErrorProtos map[string]*goja.Object
+	gpuErrorProtos map[string]*jsvm.Object
 
 	// isWorker marks a binder built by newWorkerBinder (worker.go) rather
 	// than the main document's own Begin — the one thing opfs.go needs to
@@ -522,12 +529,9 @@ type binder struct {
 	// independent event loop to block synchronously).
 	isWorker bool
 
-	// moduleMap is the page's module map: every ES module that has been
-	// imported, by address, so that a module is evaluated once and all its
-	// importers share it. moduleSources holds their fetched and rewritten
-	// sources and what fetching them has cost, and importMap the page's
-	// import map once importMapRead says it was looked for. See modules.go.
-	moduleMap     map[string]*moduleRecord
+	// moduleSources holds the fetched sources of the page's modules and
+	// what fetching them has cost, and importMap the page's import map once
+	// importMapRead says it was looked for. See modules.go.
 	moduleSources moduleSources
 	importMap     *importMap
 	importMapRead bool
@@ -661,22 +665,6 @@ func (b *binder) noteInsertedLink(n *dom.Node) {
 // error. Compile and runtime errors (including interrupts) are contained.
 func (b *binder) execute(src, name string) (ok bool) {
 	prog, err := compileScript(name, src)
-	if err != nil {
-		// goja has no ES-module support and no modern-syntax coverage
-		// beyond its own parser (bitcast/arrayLength-style "clear, named
-		// rejection" doesn't apply here — this IS genuinely valid JS a
-		// real browser runs fine, e.g. a classic script's own bare
-		// dynamic import() expression, confirmed live on github.com's own
-		// Support app, engine#412/#413). Try re-emitting it as plain
-		// ES2017 via esbuild before giving up — see transpileModernJS's
-		// own doc comment for the full rationale and why this only ever
-		// engages for a script that ALREADY failed to compile.
-		if transformed, ok2 := b.transpileModernJS(src, name); ok2 {
-			if prog2, err2 := compileScript(name, transformed); err2 == nil {
-				prog, err = prog2, nil
-			}
-		}
-	}
 	if err != nil {
 		b.logf("compile %s: %v", name, err)
 		return false
@@ -850,7 +838,7 @@ func (b *binder) catchUp(job timerJob) {
 }
 
 // callSafely invokes a stored callable, containing any error or panic.
-func (b *binder) callSafely(fn goja.Callable, self goja.Value, args ...goja.Value) {
+func (b *binder) callSafely(fn jsvm.Callable, self jsvm.Value, args ...jsvm.Value) {
 	if fn == nil {
 		return
 	}

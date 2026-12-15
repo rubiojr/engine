@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -53,12 +53,12 @@ import (
 // customElementDef is one definition in the registry.
 type customElementDef struct {
 	name      string
-	ctor      *goja.Object
-	construct func(newTarget *goja.Object, args ...goja.Value) (*goja.Object, error)
-	proto     *goja.Object
+	ctor      *jsvm.Object
+	construct func(newTarget *jsvm.Object, args ...jsvm.Value) (*jsvm.Object, error)
+	proto     *jsvm.Object
 	observed  map[string]bool
 
-	connected, disconnected, attributeChanged goja.Callable
+	connected, disconnected, attributeChanged jsvm.Callable
 }
 
 // ceConstruction is an entry of the construction stack: an element being
@@ -67,44 +67,44 @@ type customElementDef struct {
 // without it.
 type ceConstruction struct {
 	def     *customElementDef
-	wrapper *goja.Object
+	wrapper *jsvm.Object
 }
 
 // ceWaiter is a promise customElements.whenDefined() gave out for a name that
 // was not defined yet.
 type ceWaiter struct {
-	promise goja.Value
+	promise jsvm.Value
 	resolve func(interface{}) error
 }
 
 // newCustomElementRegistry builds window.customElements.
-func (b *binder) newCustomElementRegistry() *goja.Object {
+func (b *binder) newCustomElementRegistry() *jsvm.Object {
 	o := b.vm.NewObject()
-	o.Set("define", func(call goja.FunctionCall) goja.Value {
+	o.Set("define", func(call jsvm.FunctionCall) jsvm.Value {
 		b.defineCustomElement(call.Argument(0).String(), call.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("get", func(call goja.FunctionCall) goja.Value {
+	o.Set("get", func(call jsvm.FunctionCall) jsvm.Value {
 		if def := b.customElements[call.Argument(0).String()]; def != nil {
 			return def.ctor
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("getName", func(call goja.FunctionCall) goja.Value {
-		if ctor, ok := call.Argument(0).(*goja.Object); ok {
+	o.Set("getName", func(call jsvm.FunctionCall) jsvm.Value {
+		if ctor, ok := call.Argument(0).(*jsvm.Object); ok {
 			if def := b.definitionOf(ctor); def != nil {
 				return b.vm.ToValue(def.name)
 			}
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("upgrade", func(call goja.FunctionCall) goja.Value {
+	o.Set("upgrade", func(call jsvm.FunctionCall) jsvm.Value {
 		if root := b.node(call.Argument(0)); root != nil {
 			b.upgradeTree(root)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("whenDefined", func(call goja.FunctionCall) goja.Value {
+	o.Set("whenDefined", func(call jsvm.FunctionCall) jsvm.Value {
 		name := call.Argument(0).String()
 		if def := b.customElements[name]; def != nil {
 			return b.resolved(def.ctor)
@@ -128,9 +128,9 @@ func (b *binder) newCustomElementRegistry() *goja.Object {
 // whenDefined() gave out for it. It throws what the standard has define()
 // throw for a name or a constructor that is taken, and for a constructor that
 // is not one.
-func (b *binder) defineCustomElement(name string, ctorVal goja.Value) {
-	ctor, _ := ctorVal.(*goja.Object)
-	construct, ok := goja.AssertConstructor(ctorVal)
+func (b *binder) defineCustomElement(name string, ctorVal jsvm.Value) {
+	ctor, _ := ctorVal.(*jsvm.Object)
+	construct, ok := jsvm.AssertConstructor(ctorVal)
 	if ctor == nil || !ok {
 		panic(b.vm.NewTypeError("Failed to execute 'define' on 'CustomElementRegistry': parameter 2 is not a constructor"))
 	}
@@ -140,22 +140,22 @@ func (b *binder) defineCustomElement(name string, ctorVal goja.Value) {
 	if b.definitionOf(ctor) != nil {
 		panic(b.domException("NotSupportedError", "Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry"))
 	}
-	proto, _ := ctor.Get("prototype").(*goja.Object)
+	proto, _ := ctor.Get("prototype").(*jsvm.Object)
 	if proto == nil {
 		panic(b.vm.NewTypeError("Failed to execute 'define' on 'CustomElementRegistry': the constructor's prototype is not an object"))
 	}
 	def := &customElementDef{name: name, ctor: ctor, construct: construct, proto: proto}
-	callback := func(name string) goja.Callable {
-		fn, _ := goja.AssertFunction(proto.Get(name))
+	callback := func(name string) jsvm.Callable {
+		fn, _ := jsvm.AssertFunction(proto.Get(name))
 		return fn
 	}
 	def.connected = callback("connectedCallback")
 	def.disconnected = callback("disconnectedCallback")
 	def.attributeChanged = callback("attributeChangedCallback")
 	if def.attributeChanged != nil {
-		if list := ctor.Get("observedAttributes"); list != nil && !goja.IsUndefined(list) && !goja.IsNull(list) {
+		if list := ctor.Get("observedAttributes"); list != nil && !jsvm.IsUndefined(list) && !jsvm.IsNull(list) {
 			def.observed = map[string]bool{}
-			b.vm.ForOf(list, func(v goja.Value) bool {
+			b.vm.ForOf(list, func(v jsvm.Value) bool {
 				def.observed[v.String()] = true
 				return true
 			})
@@ -182,7 +182,7 @@ func (b *binder) defineCustomElement(name string, ctorVal goja.Value) {
 }
 
 // definitionOf returns the definition whose constructor is ctor, or nil.
-func (b *binder) definitionOf(ctor *goja.Object) *customElementDef {
+func (b *binder) definitionOf(ctor *jsvm.Object) *customElementDef {
 	if ctor == nil {
 		return nil
 	}
@@ -201,8 +201,8 @@ func (b *binder) definitionOf(ctor *goja.Object) *customElementDef {
 // new element of the name the class is defined for, which is what new on the
 // class makes. A constructor that is not a custom element's gets a plain
 // object of its own prototype, as before there were custom elements here:
-// nil tells goja to keep the object it allocated.
-func (b *binder) constructElement(call goja.ConstructorCall) *goja.Object {
+// nil keeps the object the VM allocated.
+func (b *binder) constructElement(call jsvm.ConstructorCall) *jsvm.Object {
 	def := b.definitionOf(call.NewTarget)
 	if n := len(b.ceStack); n > 0 {
 		top := &b.ceStack[n-1]
@@ -218,7 +218,7 @@ func (b *binder) constructElement(call goja.ConstructorCall) *goja.Object {
 		return nil
 	}
 	n := dom.NewElement(def.name)
-	w, ok := b.wrap(n).(*goja.Object)
+	w, ok := b.wrap(n).(*jsvm.Object)
 	if !ok {
 		return nil
 	}
@@ -266,7 +266,7 @@ func (b *binder) upgrade(n *dom.Node, def *customElementDef) {
 	if b.ceCustom[n] != nil || b.ceFailed[n] || b.expired() {
 		return
 	}
-	wrapper, ok := b.wrap(n).(*goja.Object)
+	wrapper, ok := b.wrap(n).(*jsvm.Object)
 	if !ok {
 		return
 	}
@@ -289,7 +289,7 @@ func (b *binder) upgrade(n *dom.Node, def *customElementDef) {
 		for _, name := range n.AttrNames() {
 			if def.observed[name] {
 				b.elementCallback(def, "attributeChangedCallback", def.attributeChanged, wrapper,
-					b.vm.ToValue(name), goja.Null(), b.vm.ToValue(n.Attr[name]), goja.Null())
+					b.vm.ToValue(name), jsvm.Null(), b.vm.ToValue(n.Attr[name]), jsvm.Null())
 			}
 		}
 	}
@@ -311,7 +311,7 @@ func (b *binder) constructCustom(def *customElementDef) (err error) {
 
 // elementCallback calls one of a custom element's callbacks. What it throws
 // is logged and goes no further.
-func (b *binder) elementCallback(def *customElementDef, what string, fn goja.Callable, this goja.Value, args ...goja.Value) {
+func (b *binder) elementCallback(def *customElementDef, what string, fn jsvm.Callable, this jsvm.Value, args ...jsvm.Value) {
 	if fn == nil || b.expired() {
 		return
 	}
@@ -338,12 +338,12 @@ func panicError(r interface{}) error {
 }
 
 // passInterrupt reports whether err is the interrupt that stops a script: the
-// budget is spent, or the caller gave up. goja clears an interrupt as it
-// raises it, so one that ended a call made from inside a running script would
-// stop that call alone, and the script around it would run on with nothing
-// left to stop it. passInterrupt raises it again for that script.
+// budget is spent, or the caller gave up. An interrupt that waited for a call
+// is spent on that call alone: if the call was made on behalf of a script
+// that is yet to go on, the script would run with nothing left to stop it.
+// passInterrupt raises it again for that script.
 func (b *binder) passInterrupt(err error) bool {
-	var interrupted *goja.InterruptedError
+	var interrupted *jsvm.InterruptedError
 	if !errors.As(err, &interrupted) {
 		return false
 	}
@@ -358,7 +358,7 @@ func (b *binder) passInterrupt(err error) bool {
 // script reaches. A moved property is still what super finds: it is kept
 // with the element, and Element.prototype has an accessor of its name that
 // goes to it.
-func (b *binder) adoptClass(wrapper *goja.Object, def *customElementDef) {
+func (b *binder) adoptClass(wrapper *jsvm.Object, def *customElementDef) {
 	_ = wrapper.SetPrototype(def.proto)
 	if b.ceUnshadow == nil {
 		fn, err := b.vm.RunString(unshadowSource)
@@ -366,9 +366,9 @@ func (b *binder) adoptClass(wrapper *goja.Object, def *customElementDef) {
 			b.logf("custom elements: %v", err)
 			return
 		}
-		build, _ := goja.AssertFunction(fn)
-		isBuiltin := func(call goja.FunctionCall) goja.Value {
-			o, _ := call.Argument(0).(*goja.Object)
+		build, _ := jsvm.AssertFunction(fn)
+		isBuiltin := func(call jsvm.FunctionCall) jsvm.Value {
+			o, _ := call.Argument(0).(*jsvm.Object)
 			for _, p := range b.protos {
 				if p == o {
 					return b.vm.ToValue(true)
@@ -376,17 +376,17 @@ func (b *binder) adoptClass(wrapper *goja.Object, def *customElementDef) {
 			}
 			return b.vm.ToValue(false)
 		}
-		helper, err := build(goja.Undefined(), b.protos["Element"], b.vm.ToValue(isBuiltin))
+		helper, err := build(jsvm.Undefined(), b.protos["Element"], b.vm.ToValue(isBuiltin))
 		if err != nil {
 			b.logf("custom elements: %v", err)
 			return
 		}
-		b.ceUnshadow, _ = goja.AssertFunction(helper)
+		b.ceUnshadow, _ = jsvm.AssertFunction(helper)
 	}
 	if b.ceUnshadow == nil {
 		return
 	}
-	if _, err := b.ceUnshadow(goja.Undefined(), wrapper, def.proto); err != nil && !b.passInterrupt(err) {
+	if _, err := b.ceUnshadow(jsvm.Undefined(), wrapper, def.proto); err != nil && !b.passInterrupt(err) {
 		b.logf("custom element %s: %s", def.name, describeError(err))
 	}
 }
@@ -591,7 +591,7 @@ func (b *binder) attributeChanged(n *dom.Node, name, oldVal string, hadOld bool)
 	if def == nil || def.attributeChanged == nil || !def.observed[name] {
 		return
 	}
-	old, cur := goja.Null(), goja.Null()
+	old, cur := jsvm.Null(), jsvm.Null()
 	if hadOld {
 		old = b.vm.ToValue(oldVal)
 	}
@@ -599,7 +599,7 @@ func (b *binder) attributeChanged(n *dom.Node, name, oldVal string, hadOld bool)
 		cur = b.vm.ToValue(v)
 	}
 	b.elementCallback(def, "attributeChangedCallback", def.attributeChanged, b.wrap(n),
-		b.vm.ToValue(name), old, cur, goja.Null())
+		b.vm.ToValue(name), old, cur, jsvm.Null())
 }
 
 // The tree changes a script makes, each with the callbacks it calls for.

@@ -6,7 +6,7 @@ package js
 import (
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -26,16 +26,16 @@ import (
 // wrapShadowRoot returns the JS object for a shadow root, the same one every
 // time: el.shadowRoot read twice, or compared with what attachShadow()
 // returned, is one object.
-func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
+func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) jsvm.Value {
 	if sr == nil {
-		return goja.Null()
+		return jsvm.Null()
 	}
 	if o, ok := b.shadowCache[sr]; ok {
 		return o
 	}
 	o := b.vm.NewObject()
 	if b.shadowCache == nil {
-		b.shadowCache = map[*dom.ShadowRoot]*goja.Object{}
+		b.shadowCache = map[*dom.ShadowRoot]*jsvm.Object{}
 	}
 	b.shadowCache[sr] = o
 	if p := b.protos["ShadowRoot"]; p != nil {
@@ -58,7 +58,7 @@ func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
 		return &dom.Node{Type: dom.Element, Tag: "#fragment", Children: sr.Children}
 	}
 	// insert puts the nodes args stand for before ref, or at the end.
-	insert := func(args []goja.Value, ref *dom.Node) {
+	insert := func(args []jsvm.Value, ref *dom.Node) {
 		for _, a := range args {
 			child := b.coerceNode(a)
 			if child == nil {
@@ -80,57 +80,57 @@ func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
 		}
 	}
 
-	b.accessor(o, "nodeType", func() goja.Value { return b.vm.ToValue(11) }, nil)
-	b.accessor(o, "nodeName", func() goja.Value { return b.vm.ToValue("#document-fragment") }, nil)
-	b.accessor(o, "host", func() goja.Value { return b.wrap(sr.Host) }, nil)
+	b.accessor(o, "nodeType", func() jsvm.Value { return b.vm.ToValue(11) }, nil)
+	b.accessor(o, "nodeName", func() jsvm.Value { return b.vm.ToValue("#document-fragment") }, nil)
+	b.accessor(o, "host", func() jsvm.Value { return b.wrap(sr.Host) }, nil)
 	// The mode is not recorded (see dom.ShadowRoot): every root is open.
-	b.accessor(o, "mode", func() goja.Value { return b.vm.ToValue("open") }, nil)
-	b.accessor(o, "isConnected", func() goja.Value { return b.vm.ToValue(b.isConnected(sr.Host)) }, nil)
-	b.accessor(o, "ownerDocument", func() goja.Value { return b.documentValue() }, nil)
-	b.accessor(o, "parentNode", func() goja.Value { return goja.Null() }, nil)
-	b.accessor(o, "activeElement", func() goja.Value { return goja.Null() }, nil)
-	sheets := goja.Value(b.vm.NewArray())
-	b.accessor(o, "adoptedStyleSheets", func() goja.Value { return sheets }, func(v goja.Value) { sheets = v })
+	b.accessor(o, "mode", func() jsvm.Value { return b.vm.ToValue("open") }, nil)
+	b.accessor(o, "isConnected", func() jsvm.Value { return b.vm.ToValue(b.isConnected(sr.Host)) }, nil)
+	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
+	b.accessor(o, "parentNode", func() jsvm.Value { return jsvm.Null() }, nil)
+	b.accessor(o, "activeElement", func() jsvm.Value { return jsvm.Null() }, nil)
+	sheets := jsvm.Value(b.vm.NewArray())
+	b.accessor(o, "adoptedStyleSheets", func() jsvm.Value { return sheets }, func(v jsvm.Value) { sheets = v })
 
-	b.accessor(o, "childNodes", func() goja.Value { return b.wrapList(sr.Children) }, nil)
-	b.accessor(o, "children", func() goja.Value { return b.wrapList(elements()) }, nil)
-	b.accessor(o, "childElementCount", func() goja.Value { return b.vm.ToValue(len(elements())) }, nil)
-	b.accessor(o, "firstChild", func() goja.Value {
+	b.accessor(o, "childNodes", func() jsvm.Value { return b.wrapList(sr.Children) }, nil)
+	b.accessor(o, "children", func() jsvm.Value { return b.wrapList(elements()) }, nil)
+	b.accessor(o, "childElementCount", func() jsvm.Value { return b.vm.ToValue(len(elements())) }, nil)
+	b.accessor(o, "firstChild", func() jsvm.Value {
 		if len(sr.Children) == 0 {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.wrap(sr.Children[0])
 	}, nil)
-	b.accessor(o, "lastChild", func() goja.Value {
+	b.accessor(o, "lastChild", func() jsvm.Value {
 		if len(sr.Children) == 0 {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.wrap(sr.Children[len(sr.Children)-1])
 	}, nil)
-	b.accessor(o, "firstElementChild", func() goja.Value {
+	b.accessor(o, "firstElementChild", func() jsvm.Value {
 		if els := elements(); len(els) > 0 {
 			return b.wrap(els[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	}, nil)
-	b.accessor(o, "lastElementChild", func() goja.Value {
+	b.accessor(o, "lastElementChild", func() jsvm.Value {
 		if els := elements(); len(els) > 0 {
 			return b.wrap(els[len(els)-1])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	}, nil)
 
 	b.accessor(o, "textContent",
-		func() goja.Value { return b.vm.ToValue(dom.TextContent(holder())) },
-		func(v goja.Value) {
+		func() jsvm.Value { return b.vm.ToValue(dom.TextContent(holder())) },
+		func(v jsvm.Value) {
 			clear()
 			if text := v.String(); text != "" {
 				sr.AppendChild(dom.NewText(text))
 			}
 		})
 	b.accessor(o, "innerHTML",
-		func() goja.Value { return b.vm.ToValue(dom.InnerHTML(holder())) },
-		func(v goja.Value) {
+		func() jsvm.Value { return b.vm.ToValue(dom.InnerHTML(holder())) },
+		func(v jsvm.Value) {
 			nodes, err := dom.ParseFragment(v.String())
 			if err != nil {
 				b.logf("innerHTML: %v", err)
@@ -147,36 +147,36 @@ func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
 			}
 		})
 
-	o.Set("appendChild", func(call goja.FunctionCall) goja.Value {
+	o.Set("appendChild", func(call jsvm.FunctionCall) jsvm.Value {
 		if b.node(call.Argument(0)) == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		insert(call.Arguments[:1], nil)
 		return call.Argument(0)
 	})
-	o.Set("append", func(call goja.FunctionCall) goja.Value {
+	o.Set("append", func(call jsvm.FunctionCall) jsvm.Value {
 		insert(call.Arguments, nil)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("prepend", func(call goja.FunctionCall) goja.Value {
+	o.Set("prepend", func(call jsvm.FunctionCall) jsvm.Value {
 		var first *dom.Node
 		if len(sr.Children) > 0 {
 			first = sr.Children[0]
 		}
 		insert(call.Arguments, first)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("insertBefore", func(call goja.FunctionCall) goja.Value {
+	o.Set("insertBefore", func(call jsvm.FunctionCall) jsvm.Value {
 		if b.node(call.Argument(0)) == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		insert(call.Arguments[:1], b.node(call.Argument(1)))
 		return call.Argument(0)
 	})
-	o.Set("removeChild", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeChild", func(call jsvm.FunctionCall) jsvm.Value {
 		child := b.node(call.Argument(0))
 		if child == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		c := b.changing(child)
 		if sr.RemoveChild(child) {
@@ -184,13 +184,13 @@ func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
 		}
 		return call.Argument(0)
 	})
-	o.Set("replaceChildren", func(call goja.FunctionCall) goja.Value {
+	o.Set("replaceChildren", func(call jsvm.FunctionCall) jsvm.Value {
 		clear()
 		insert(call.Arguments, nil)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("hasChildNodes", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(len(sr.Children) > 0) })
-	o.Set("contains", func(call goja.FunctionCall) goja.Value {
+	o.Set("hasChildNodes", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(len(sr.Children) > 0) })
+	o.Set("contains", func(call jsvm.FunctionCall) jsvm.Value {
 		n := b.node(call.Argument(0))
 		for _, c := range sr.Children {
 			if contains(c, n) {
@@ -199,30 +199,30 @@ func (b *binder) wrapShadowRoot(sr *dom.ShadowRoot) goja.Value {
 		}
 		return b.vm.ToValue(false)
 	})
-	o.Set("getRootNode", func(goja.FunctionCall) goja.Value { return o })
+	o.Set("getRootNode", func(jsvm.FunctionCall) jsvm.Value { return o })
 
-	o.Set("querySelector", func(call goja.FunctionCall) goja.Value {
+	o.Set("querySelector", func(call jsvm.FunctionCall) jsvm.Value {
 		if got := b.query(holder(), call.Argument(0).String(), true); len(got) > 0 {
 			return b.wrap(got[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("querySelectorAll", func(call goja.FunctionCall) goja.Value {
+	o.Set("querySelectorAll", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(b.query(holder(), call.Argument(0).String(), false))
 	})
-	o.Set("getElementById", func(call goja.FunctionCall) goja.Value {
+	o.Set("getElementById", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(byID(holder(), call.Argument(0).String()))
 	})
-	o.Set("getElementsByTagName", func(call goja.FunctionCall) goja.Value {
+	o.Set("getElementsByTagName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byTag(holder(), strings.ToLower(call.Argument(0).String())))
 	})
 
 	// Events do not travel through a shadow root here: a listener on one is
 	// kept by nobody and never called.
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	o.Set("addEventListener", noop)
 	o.Set("removeEventListener", noop)
-	o.Set("dispatchEvent", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
+	o.Set("dispatchEvent", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
 	return o
 }
 
@@ -241,7 +241,7 @@ func shadowRootOf(n *dom.Node) *dom.ShadowRoot {
 
 // parentValue is n's parentNode: its parent, or the shadow root it is a
 // top-level node of.
-func (b *binder) parentValue(n *dom.Node) goja.Value {
+func (b *binder) parentValue(n *dom.Node) jsvm.Value {
 	if sr := shadowRootOf(n); sr != nil {
 		return b.wrapShadowRoot(sr)
 	}

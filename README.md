@@ -186,7 +186,7 @@ Three build tags leave out what a host does not need:
 
 | tag | leaves out | what changes |
 |---|---|---|
-| `webengine_nojs` | goja, esbuild, `Engine.Open` / `LiveDocument` / form submission (including `QuerySelector`/`QuerySelectorAll`/`PreviewSubmit`) | no page script runs; `Adjust` still does |
+| `webengine_nojs` | the JavaScript VM (ekuma), `Engine.Open` / `LiveDocument` / form submission (including `QuerySelector`/`QuerySelectorAll`/`PreviewSubmit`) | no page script runs; `Adjust` still does |
 | `webengine_nonet` | browserhttp (Chrome TLS fingerprint), the HTTP client; with `webengine_nojs` too, all of net/http | an http(s) URL goes to the host's `Engine.Fetcher`, or is refused with `ErrNoNetwork`; `data:` and `file:` (under `FileRoot`) load as usual |
 | `webengine_fontsext` | the 16 bundled font files | the host serves `paint.BundledFontNames()` (the bytes are `paint/bundledfonts`) and calls `paint.SetFontSource` before the first render |
 
@@ -209,7 +209,7 @@ go run ./cmd/render -file page.html -out out.png
 
 ```
 Fetch (go-browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css: +var()/@media/dark-mode)
-     →  JavaScript (js: goja + real DOM + fetch/XHR)
+     →  JavaScript (js: ekuma + real DOM + fetch/XHR)
      →  Layout: block · inline · float · flex · grid · table · position (layout)
      ⟲   settle loop: JS reads laid-out metrics → re-cascade + re-layout to a bounded fixpoint
      →  Paint: AA text/SVG/gradients/shadows (paint) + backgrounds (go-widgets/painter) + images (go-images)
@@ -221,7 +221,7 @@ Fetch (go-browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css: +var
 | `dom` | Owned DOM node tree built from `golang.org/x/net/html`. |
 | `css` | Real CSS subset: value model, stylesheet/declaration parser, tag/class/id + descendant/child/sibling combinators + `:checked`/`:not()` selectors with specificity, `var()` custom properties, `@media` width queries, modern colour (`rgb()/hsl()`), dark-mode, UA stylesheet, cascade + inheritance. |
 | `layout` | Full box model — block-and-inline flow, floats + clear, flexbox, CSS grid, tables, `position` (relative/absolute/fixed/sticky), margin collapsing, greedy word-wrap — driven by a `Measurer` interface (font-free, exactly testable). |
-| `js` | JavaScript execution via [goja](https://github.com/dop251/goja) bound to a minimal real DOM, with `fetch()`/XHR and laid-out-geometry read-back (`getBoundingClientRect`, `offset*`, `getComputedStyle`), plus WebAssembly via [wazero](https://github.com/tetratelabs/wazero). |
+| `js` | JavaScript execution via [ekuma](https://github.com/hajimehoshi/ekuma) bound to a minimal real DOM, with `fetch()`/XHR and laid-out-geometry read-back (`getBoundingClientRect`, `offset*`, `getComputedStyle`), plus WebAssembly via [wazero](https://github.com/tetratelabs/wazero). |
 | `paint` | Rasterises the box tree to `*image.RGBA` — AA text (real bold + italic), gradients, border-radius, box-shadow, opacity, images and SVG; also the real `Measurer` (go-opentype faces). `PaintVector` draws the same tree through a vector `Canvas`. |
 | `pdfcanvas` | A `paint.Canvas` drawing into a go-pdfkit page: vector PDF with real text. |
 | `officecanvas` | A `paint.Canvas` recording a page as editable office objects (shapes, gradients, text lines, pictures, fonts) for PPTX/ODP writers. |
@@ -329,7 +329,8 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   matches the current viewport wins over the `<img>`'s own fallback `src` —
   only the first candidate of a matching `<source>`'s `srcset` is taken (no
   `type`-attribute filtering, no width/density descriptor selection).
-- **JavaScript**: page scripts run via [goja](https://github.com/dop251/goja)
+- **JavaScript**: page scripts run via [ekuma](https://github.com/hajimehoshi/ekuma),
+  a pure-Go ES2026 engine (wrapped by `internal/jsvm`),
   against a real DOM, with `fetch()`/XHR and read-back of real laid-out geometry
   (`getBoundingClientRect`, `offsetWidth/Height`, `getComputedStyle`). A
   **settle-then-render loop** re-cascades and re-lays-out after scripts mutate the
@@ -345,15 +346,14 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   `window.postMessage()` (round 201) is a no-op — this engine's
   single-document model has no second window/frame to deliver to (a real
   `MessagePort.postMessage`, via `MessageChannel`, is unaffected and
-  delivers for real). goja has no ES-module support and a few ES2018+ gaps
-  (async generators/`for await`, and ES2020 dynamic `import()` even outside
-  a module script); a script that fails goja's `Compile` is retried through
-  an `esbuild` down-leveling pass. **ES modules** run through a loader of
-  the engine's own (`js/modules.go`): each module is fetched once, turned
-  by `esbuild` into a function of its own (`require`, `exports`, `module`,
-  `import.meta`), and kept in one map by resolved URL, so two scripts that
-  import the same module get the same instance, as a page's module map
-  gives them. Bare specifiers resolve through the page's **import map**
+  delivers for real). Scripts run as they are written: nothing is
+  transpiled, and a script the VM cannot parse fails. A script that is
+  still running when `JSTimeout` is spent is stopped, and is the last
+  JavaScript of that render or session: the VM cannot resume after a
+  stop. **ES modules** are the VM's own, top-level `await` included; the
+  engine's part (`js/modules.go`) is to resolve specifiers and to fetch
+  each module once, so two scripts that import the same module get the
+  same instance, as a page's module map gives them. Bare specifiers resolve through the page's **import map**
   (`<script type="importmap">`, `imports` and `scopes`); `import.meta.url`
   is the module's own URL; a dynamic `import()` resolves against the
   module that calls it and loads on demand, which is what a webpack or
@@ -383,8 +383,8 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   "post done, meaning async completion with a timeout" shape an automation
   caller needs, without any WebDriver/CDP protocol.
 - **Dedicated Workers** (2026-11-04, `new Worker(scriptURL)`, engine#342):
-  a real second [goja](https://github.com/dop251/goja) runtime on its own
-  goroutine — goja supports one `Runtime` per goroutine but never passing
+  a real second runtime on its own
+  goroutine — the VM supports one `Runtime` per goroutine but never passing
   object values between them, so `postMessage` crosses the boundary through
   a bounded, VM-agnostic structured-clone subset (booleans/numbers/strings/
   plain Array/plain Object; a function, Symbol, Date/RegExp/Map/Set, or
@@ -957,7 +957,7 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   `SharedArrayBuffer` machinery below: a growable shared buffer
   pre-allocates its full `maximum` up front and only ever RE-SLICES on
   `grow` (never reallocates), so a write made through one agent's wrapper
-  stays visible through another's — goja's own `ArrayBuffer` has no
+  stays visible through another's — an `ArrayBuffer` over Go's memory has no
   resize primitive, so a realloc-and-copy grow would have silently broken
   sharing for anyone already holding a reference. Gated on cross-origin
   isolation exactly like `SharedArrayBuffer`/`Atomics`; postMessage-able as
@@ -984,7 +984,7 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
 - **`SharedArrayBuffer` + `Atomics`** (2026-11-04, engine#343): real
   cross-VM shared memory for Worker's own `postMessage` boundary, gated on
   real cross-origin isolation (below) exactly like a real browser —
-  `new SharedArrayBuffer(n)` wraps goja's own zero-copy `ArrayBuffer`
+  `new SharedArrayBuffer(n)` wraps the VM's zero-copy `ArrayBuffer`
   (registered so a `postMessage` of it, OR of a typed-array/`DataView`
   VIEW over it, shares the SAME bytes instead of cloning them — the one
   deliberate exception to every other value's copy-not-share clone).

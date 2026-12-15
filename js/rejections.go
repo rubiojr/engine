@@ -3,7 +3,7 @@
 
 package js
 
-import "github.com/dop251/goja"
+import "github.com/go-webengine/engine/internal/jsvm"
 
 // Unhandled promise rejections (HTML Standard, "Unhandled promise
 // rejections").
@@ -24,21 +24,12 @@ import "github.com/dop251/goja"
 // render. The event is fired for every one of them all the same.
 const maxRejectionsLogged = 50
 
-// trackRejections has goja tell the binder of every promise rejected with no
-// handler, and of every handler attached to one afterwards.
+// trackRejections has the VM tell the binder of every promise that was
+// rejected and still has no handler when the call that rejected it has run
+// its promise jobs.
 func (b *binder) trackRejections() {
-	b.vm.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
-		switch op {
-		case goja.PromiseRejectionReject:
-			b.unhandled = append(b.unhandled, p)
-		case goja.PromiseRejectionHandle:
-			for i, q := range b.unhandled {
-				if q == p {
-					b.unhandled = append(b.unhandled[:i], b.unhandled[i+1:]...)
-					break
-				}
-			}
-		}
+	b.vm.OnUnhandledRejection(func(p *jsvm.Promise) {
+		b.unhandled = append(b.unhandled, p)
 	})
 }
 
@@ -72,7 +63,7 @@ func (b *binder) reportRejections() {
 		}
 		reason := p.Result()
 		if reason == nil {
-			reason = goja.Undefined()
+			reason = jsvm.Undefined()
 		}
 		ev := b.newEvent("unhandledrejection")
 		ev.Set("cancelable", true)

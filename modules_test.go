@@ -304,10 +304,10 @@ func TestModuleImportMapEndToEnd(t *testing.T) {
 
 // TestModuleTemplateImportIsFetched is the regression test for a dynamic
 // import whose specifier is a template with its variable part first, such
-// as a locale's directory. A bundler takes that shape for a glob, and
-// esbuild's once walked the host's real file system from its root for it.
-// Modules are no longer bundled: the import is a fetch of the address it
-// names when it runs, and nothing looks at a directory.
+// as a locale's directory. A bundler takes that shape for a glob, and the one
+// the engine once used walked the host's real file system from its root for
+// it. Modules are not bundled: the import is a fetch of the address it names
+// when it runs, and nothing looks at a directory.
 func TestModuleTemplateImportIsFetched(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

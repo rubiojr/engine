@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // swServerWithPaths serves exactly the given path->body script map; any other
@@ -146,14 +146,14 @@ func TestDispatchReloadFetchEventNotYetActivatedIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compiling fetch listener: %v", err)
 	}
-	fn, ok := goja.AssertFunction(v)
+	fn, ok := jsvm.AssertFunction(v)
 	if !ok {
 		t.Fatalf("fetch listener is not callable")
 	}
 	b.serviceWorker = &swRegistration{
 		swb:       swb,
 		activated: false,
-		listeners: map[string][]goja.Callable{"fetch": {fn}},
+		listeners: map[string][]jsvm.Callable{"fetch": {fn}},
 	}
 
 	dispatchReloadFetchEventRecovering(t, b)
@@ -303,7 +303,7 @@ func newTestWorkerBinder() *binder {
 
 // headerFromResponseObjectRecovering calls headerFromResponseObject and turns
 // any panic into a normal t.Fatalf failure. serviceworker.go:261 and :265 both
-// guard against a nil *goja.Object / nil goja.Callable that the very next
+// guard against a nil *jsvm.Object / nil jsvm.Callable that the very next
 // line would otherwise dereference or call — so deleting either guard
 // crashes the whole test binary rather than failing one assertion
 // (mutsweep flagged both as "caught by PANIC": a true kill, but "luck, not a
@@ -311,7 +311,7 @@ func newTestWorkerBinder() *binder {
 // specific guard's own contract). Recovering here converts that crash into
 // an ordinary, named test failure, so the guard's contract — "fail closed,
 // return empty, never crash" — is the thing actually asserted.
-func headerFromResponseObjectRecovering(t *testing.T, b *binder, respObj *goja.Object, name string) (result string) {
+func headerFromResponseObjectRecovering(t *testing.T, b *binder, respObj *jsvm.Object, name string) (result string) {
 	t.Helper()
 	defer func() {
 		if r := recover(); r != nil {
@@ -345,7 +345,7 @@ func TestHeaderFromResponseObjectGetReturnsNull(t *testing.T) {
 	b := newTestWorkerBinder()
 	respObj := b.vm.NewObject()
 	hdrs := b.vm.NewObject()
-	hdrs.Set("get", func(goja.FunctionCall) goja.Value { return goja.Null() })
+	hdrs.Set("get", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
 	respObj.Set("headers", hdrs)
 	if got := headerFromResponseObject(b, respObj, "X-Test"); got != "" {
 		t.Fatalf("got %q, want empty", got)
@@ -356,7 +356,7 @@ func TestHeaderFromResponseObjectGetReturnsValue(t *testing.T) {
 	b := newTestWorkerBinder()
 	respObj := b.vm.NewObject()
 	hdrs := b.vm.NewObject()
-	hdrs.Set("get", func(goja.FunctionCall) goja.Value { return b.vm.ToValue("same-origin") })
+	hdrs.Set("get", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue("same-origin") })
 	respObj.Set("headers", hdrs)
 	if got := headerFromResponseObject(b, respObj, "X-Test"); got != "same-origin" {
 		t.Fatalf("got %q, want same-origin", got)
@@ -401,7 +401,7 @@ func TestCrossOriginIsolatedFromHeaderValues(t *testing.T) {
 
 func TestDispatchLifecycleWithNoListenersAllocatesNothing(t *testing.T) {
 	swb := newTestWorkerBinder()
-	reg := &swRegistration{swb: swb, listeners: map[string][]goja.Callable{}}
+	reg := &swRegistration{swb: swb, listeners: map[string][]jsvm.Callable{}}
 	allocs := testing.AllocsPerRun(100, func() {
 		reg.dispatchLifecycle("install")
 	})
@@ -414,7 +414,7 @@ func TestDispatchLifecycleWithNoListenersAllocatesNothing(t *testing.T) {
 
 func TestDispatchReloadFetchEventWithNoFetchListenerAllocatesNothing(t *testing.T) {
 	b := newTestWorkerBinder()
-	reg := &swRegistration{swb: b, listeners: map[string][]goja.Callable{}, activated: true}
+	reg := &swRegistration{swb: b, listeners: map[string][]jsvm.Callable{}, activated: true}
 	b.setServiceWorker(reg)
 	allocs := testing.AllocsPerRun(100, func() {
 		b.dispatchReloadFetchEvent()
@@ -431,8 +431,8 @@ func TestDispatchReloadFetchEventWithNoFetchListenerAllocatesNothing(t *testing.
 // TestServiceWorkerRespondWithPlainValueLeavesCrossOriginIsolatedFalse exercises
 // the "!ok" half of the guard directly: respondWith is called with a plain
 // value that was never wrapped in a Promise at all, so
-// responded.Export().(*goja.Promise) fails. Without the guard, the next line
-// calls (*goja.Promise)(nil).Result(), which panics — the guard's job is to
+// responded.Export().(*jsvm.Promise) fails. Without the guard, the next line
+// calls (*jsvm.Promise)(nil).Result(), which panics — the guard's job is to
 // fail this gracefully instead.
 func TestServiceWorkerRespondWithPlainValueLeavesCrossOriginIsolatedFalse(t *testing.T) {
 	srv := swServerWithPaths(t, map[string]string{

@@ -13,8 +13,8 @@ import (
 	"github.com/go-webengine/engine/paint"
 )
 
-// Built with the webengine_nojs tag, the engine has no JavaScript: no goja,
-// no esbuild, and none of the interactive API (Engine.Open, LiveDocument,
+// Built with the webengine_nojs tag, the engine has no JavaScript: no VM,
+// and none of the interactive API (Engine.Open, LiveDocument,
 // form submission) that drives a script session. Page scripts are not run,
 // whatever DisableJS says, and the render is the one DisableJS gives;
 // Engine.Adjust still runs. A host that renders documents it made itself (a

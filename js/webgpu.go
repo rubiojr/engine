@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/dop251/goja"
 	"github.com/go-gfx/wgsl"
 	"github.com/go-macos/metal"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/wgslmsl"
 )
@@ -35,7 +35,7 @@ func (b *binder) closeGPUDevices() {
 // captured is simply discarded, never overwrites it.
 type gpuScope struct {
 	filter   string
-	captured goja.Value
+	captured jsvm.Value
 }
 
 // gpuErrorScopeState is one GPUDevice's own error-scope stack and
@@ -43,7 +43,7 @@ type gpuScope struct {
 // error actually lands here.
 type gpuErrorScopeState struct {
 	scopes            []*gpuScope
-	onUncapturedError goja.Value
+	onUncapturedError jsvm.Value
 }
 
 // gpuErrorProto returns (building once, lazily, per binder/VM and per
@@ -58,34 +58,34 @@ type gpuErrorScopeState struct {
 // `.constructor.name` the right identity, the same minimal-cost pattern
 // wasmClassCtor (wasm.go) already established for WebAssembly.Module/
 // Instance.
-func (b *binder) gpuErrorProto(className string) *goja.Object {
+func (b *binder) gpuErrorProto(className string) *jsvm.Object {
 	if p, ok := b.gpuErrorProtos[className]; ok {
 		return p
 	}
 	if b.gpuErrorProtos == nil {
-		b.gpuErrorProtos = map[string]*goja.Object{}
+		b.gpuErrorProtos = map[string]*jsvm.Object{}
 	}
 	proto := b.vm.NewObject()
-	ctor := b.vm.ToValue(func(goja.ConstructorCall) *goja.Object { return nil })
-	if ctorObj, ok := ctor.(*goja.Object); ok {
-		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue(className), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	ctor := b.vm.ToValue(func(jsvm.ConstructorCall) *jsvm.Object { return nil })
+	if ctorObj, ok := ctor.(*jsvm.Object); ok {
+		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue(className), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 	}
-	_ = proto.DefineDataProperty("constructor", ctor, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE)
-	_ = proto.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue(className), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = proto.DefineDataProperty("constructor", ctor, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagFalse)
+	_ = proto.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue(className), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	b.gpuErrorProtos[className] = proto
 	return proto
 }
 
 // newGPUError builds one GPUError-shaped object ({message}, prototyped
 // so .constructor.name reads className).
-func (b *binder) newGPUError(className, message string) *goja.Object {
+func (b *binder) newGPUError(className, message string) *jsvm.Object {
 	o := b.vm.NewObject()
 	_ = o.SetPrototype(b.gpuErrorProto(className))
 	o.Set("message", message)
 	return o
 }
 
-func (b *binder) newGPUValidationError(message string) *goja.Object {
+func (b *binder) newGPUValidationError(message string) *jsvm.Object {
 	return b.newGPUError("GPUValidationError", message)
 }
 
@@ -98,10 +98,10 @@ func (b *binder) newGPUValidationError(message string) *goja.Object {
 // required field — which must still throw synchronously regardless of
 // any open error scope; this binding keeps that distinction rather than
 // routing every panic through the scope mechanism). Both are otherwise
-// goja.Value, indistinguishable by type alone, which is why this exists
+// jsvm.Value, indistinguishable by type alone, which is why this exists
 // as its own Go type instead of relying on a value comparison.
 type gpuValidationPanic struct {
-	err   *goja.Object
+	err   *jsvm.Object
 	class string
 }
 
@@ -138,7 +138,7 @@ func (b *binder) panicOutOfMemory(message string) {
 // to reach this — it calls it directly, since shader module creation must
 // still return a real (if invalid) module object either way, never an
 // invalidResult substitute (gpuCreateShaderModule's own doc comment).
-func (b *binder) gpuDeliverError(st *gpuErrorScopeState, caught *goja.Object, class string) {
+func (b *binder) gpuDeliverError(st *gpuErrorScopeState, caught *jsvm.Object, class string) {
 	if st == nil {
 		return
 	}
@@ -153,10 +153,10 @@ func (b *binder) gpuDeliverError(st *gpuErrorScopeState, caught *goja.Object, cl
 		return
 	}
 	if st.onUncapturedError != nil {
-		if fn, ok := goja.AssertFunction(st.onUncapturedError); ok {
+		if fn, ok := jsvm.AssertFunction(st.onUncapturedError); ok {
 			ev := b.newEvent("uncapturederror")
 			ev.Set("error", caught)
-			b.callSafely(fn, goja.Undefined(), ev)
+			b.callSafely(fn, jsvm.Undefined(), ev)
 		}
 	}
 }
@@ -169,10 +169,10 @@ func (b *binder) gpuDeliverError(st *gpuErrorScopeState, caught *goja.Object, cl
 // invalidResult stands in for whatever the real result would have been,
 // matching spec's own "return an invalid object" contract (never a
 // throw, never a rejected promise, for this error class specifically).
-func (b *binder) gpuGuard(dev *metal.Device, invalidResult goja.Value, fn func() goja.Value) goja.Value {
+func (b *binder) gpuGuard(dev *metal.Device, invalidResult jsvm.Value, fn func() jsvm.Value) jsvm.Value {
 	st := b.gpuErrorScopes[dev]
-	var result goja.Value
-	var caught *goja.Object
+	var result jsvm.Value
+	var caught *jsvm.Object
 	var class string
 	func() {
 		defer func() {
@@ -235,7 +235,7 @@ var gpuLimitDefaults = map[string]int64{
 	"maxComputeWorkgroupsPerDimension":          65535,
 }
 
-func (b *binder) newGPUSupportedLimits() *goja.Object {
+func (b *binder) newGPUSupportedLimits() *jsvm.Object {
 	o := b.vm.NewObject()
 	for name, v := range gpuLimitDefaults {
 		o.Set(name, v)
@@ -252,16 +252,16 @@ func (b *binder) newGPUSupportedLimits() *goja.Object {
 // gpu_js.go reads `adapter.features`/`device.features` with `.values()`
 // then manually drives the iterator) all correctly report EMPTY, matching
 // `size === 0` — there is nothing to iterate, not a missing method.
-func (b *binder) newGPUSupportedFeatures() *goja.Object {
+func (b *binder) newGPUSupportedFeatures() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("size", 0)
-	o.Set("has", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
-	empty := func(goja.FunctionCall) goja.Value { return b.newArrayIterator(nil) }
+	o.Set("has", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	empty := func(jsvm.FunctionCall) jsvm.Value { return b.newArrayIterator(nil) }
 	o.Set("values", empty)
 	o.Set("keys", empty)
 	o.Set("entries", empty)
-	o.Set("forEach", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	_ = o.DefineDataPropertySymbol(goja.SymIterator, b.vm.ToValue(empty), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	o.Set("forEach", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	_ = o.DefineDataPropertySymbol(jsvm.SymIterator, b.vm.ToValue(empty), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 	return o
 }
 
@@ -270,7 +270,7 @@ func (b *binder) newGPUSupportedFeatures() *goja.Object {
 // { const GPUFlagsConstant MAP_READ = 0x0001; … }`), global objects
 // alongside navigator.gpu rather than properties of it — installed only
 // when Options.EnableWebGPU is set, the same gate as navigator.gpu itself.
-func (b *binder) newGPUBufferUsage() *goja.Object {
+func (b *binder) newGPUBufferUsage() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("MAP_READ", 0x0001)
 	o.Set("MAP_WRITE", 0x0002)
@@ -285,7 +285,7 @@ func (b *binder) newGPUBufferUsage() *goja.Object {
 	return o
 }
 
-func (b *binder) newGPUMapMode() *goja.Object {
+func (b *binder) newGPUMapMode() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("READ", gpuMapModeRead)
 	o.Set("WRITE", gpuMapModeWrite)
@@ -299,7 +299,7 @@ func (b *binder) newGPUMapMode() *goja.Object {
 // GPUShaderStage.COMPUTE, which threw "GPUShaderStage is not defined"
 // (the global did not exist at all, unlike its GPUBufferUsage/GPUMapMode
 // siblings).
-func (b *binder) newGPUShaderStage() *goja.Object {
+func (b *binder) newGPUShaderStage() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("VERTEX", 0x1)
 	o.Set("FRAGMENT", 0x2)
@@ -323,7 +323,7 @@ const (
 // newGPUTextureUsage builds the GPUTextureUsage namespace — engine#415's
 // own counterpart to newGPUBufferUsage, installed the same way (a global
 // alongside navigator.gpu, gated on Options.EnableWebGPU).
-func (b *binder) newGPUTextureUsage() *goja.Object {
+func (b *binder) newGPUTextureUsage() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("COPY_SRC", gpuTextureUsageCopySrc)
 	o.Set("COPY_DST", gpuTextureUsageCopyDst)
@@ -336,12 +336,12 @@ func (b *binder) newGPUTextureUsage() *goja.Object {
 // newGPU builds navigator.gpu (HTML/WebGPU: `[Exposed=(Window, Worker)]
 // interface GPU`). Installed only when Options.EnableWebGPU is set — see
 // its own doc comment for the opt-in rationale.
-func (b *binder) newGPU() goja.Value {
+func (b *binder) newGPU() jsvm.Value {
 	o := b.vm.NewObject()
-	o.Set("requestAdapter", func(call goja.FunctionCall) goja.Value {
+	o.Set("requestAdapter", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuRequestAdapter(call)
 	})
-	o.Set("getPreferredCanvasFormat", func(goja.FunctionCall) goja.Value {
+	o.Set("getPreferredCanvasFormat", func(jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue("bgra8unorm")
 	})
 	// wgslLanguageFeatures is a setlike<DOMString>; this binding declares
@@ -349,7 +349,7 @@ func (b *binder) newGPU() goja.Value {
 	// wgslmsl does not implement — see its own doc comment for scope).
 	features := b.vm.NewObject()
 	features.Set("size", 0)
-	features.Set("has", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
+	features.Set("has", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
 	o.Set("wgslLanguageFeatures", features)
 	return o
 }
@@ -367,17 +367,17 @@ func (b *binder) newGPU() goja.Value {
 // always null (confirmed directly needed: go-wasmcontainers' own
 // TestBatchFallbackRefused expects null here, to then correctly observe
 // "no adapter" rather than treating the real GPU as the forced fallback).
-func (b *binder) gpuRequestAdapter(call goja.FunctionCall) goja.Value {
+func (b *binder) gpuRequestAdapter(call jsvm.FunctionCall) jsvm.Value {
 	promise, resolve, _ := b.vm.NewPromise()
-	if opts, ok := call.Argument(0).(*goja.Object); ok {
+	if opts, ok := call.Argument(0).(*jsvm.Object); ok {
 		if ff := opts.Get("forceFallbackAdapter"); ff != nil && ff.ToBoolean() {
-			_ = resolve(goja.Null())
+			_ = resolve(jsvm.Null())
 			return b.vm.ToValue(promise)
 		}
 	}
 	dev, err := metal.Default()
 	if err != nil {
-		_ = resolve(goja.Null())
+		_ = resolve(jsvm.Null())
 		return b.vm.ToValue(promise)
 	}
 	b.gpuDevices = append(b.gpuDevices, dev)
@@ -392,7 +392,7 @@ func (b *binder) gpuRequestAdapter(call goja.FunctionCall) goja.Value {
 // here: requestDevice() is spec'd one-time-per-adapter, which this binding
 // enforces itself (requested tracks it) rather than relying on
 // go-macos/metal to.
-func (b *binder) newGPUAdapter(dev *metal.Device) *goja.Object {
+func (b *binder) newGPUAdapter(dev *metal.Device) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("features", b.newGPUSupportedFeatures())
 	o.Set("limits", b.newGPUSupportedLimits())
@@ -405,7 +405,7 @@ func (b *binder) newGPUAdapter(dev *metal.Device) *goja.Object {
 	o.Set("info", info)
 
 	requested := false
-	o.Set("requestDevice", func(call goja.FunctionCall) goja.Value {
+	o.Set("requestDevice", func(call jsvm.FunctionCall) jsvm.Value {
 		promise, resolve, reject := b.vm.NewPromise()
 		if requested {
 			_ = reject(b.domException("OperationError", "requestDevice: this adapter has already been consumed"))
@@ -419,16 +419,16 @@ func (b *binder) newGPUAdapter(dev *metal.Device) *goja.Object {
 }
 
 // newGPUDevice wraps dev as a GPUDevice.
-func (b *binder) newGPUDevice(dev *metal.Device) *goja.Object {
+func (b *binder) newGPUDevice(dev *metal.Device) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("features", b.newGPUSupportedFeatures())
 	o.Set("limits", b.newGPUSupportedLimits())
 
 	lostPromise, lostResolve, _ := b.vm.NewPromise()
 	destroyed := false
-	o.Set("destroy", func(call goja.FunctionCall) goja.Value {
+	o.Set("destroy", func(call jsvm.FunctionCall) jsvm.Value {
 		if destroyed {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		destroyed = true
 		// The real native resource, not just a JS-visible flag: per spec,
@@ -465,7 +465,7 @@ func (b *binder) newGPUDevice(dev *metal.Device) *goja.Object {
 		info.Set("reason", "destroyed")
 		info.Set("message", "device was destroyed")
 		_ = lostResolve(info)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	o.Set("lost", lostPromise)
 
@@ -487,11 +487,11 @@ func (b *binder) newGPUDevice(dev *metal.Device) *goja.Object {
 		b.gpuErrorScopes = map[*metal.Device]*gpuErrorScopeState{}
 	}
 	b.gpuErrorScopes[dev] = errState
-	o.Set("pushErrorScope", func(call goja.FunctionCall) goja.Value {
+	o.Set("pushErrorScope", func(call jsvm.FunctionCall) jsvm.Value {
 		errState.scopes = append(errState.scopes, &gpuScope{filter: call.Argument(0).String()})
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("popErrorScope", func(call goja.FunctionCall) goja.Value {
+	o.Set("popErrorScope", func(call jsvm.FunctionCall) jsvm.Value {
 		if len(errState.scopes) == 0 {
 			return b.rejected(b.domException("OperationError", "popErrorScope: no matching pushErrorScope"))
 		}
@@ -499,87 +499,87 @@ func (b *binder) newGPUDevice(dev *metal.Device) *goja.Object {
 		sc := errState.scopes[n]
 		errState.scopes = errState.scopes[:n]
 		if sc.captured == nil {
-			return b.resolved(goja.Null())
+			return b.resolved(jsvm.Null())
 		}
 		return b.resolved(sc.captured)
 	})
-	o.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() == "uncapturederror" {
 			errState.onUncapturedError = call.Argument(1)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() == "uncapturederror" {
 			errState.onUncapturedError = nil
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 
-	o.Set("createBuffer", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	o.Set("createBuffer", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuCreateBuffer(dev, call)
 		})
 	})
 
-	o.Set("createShaderModule", func(call goja.FunctionCall) goja.Value {
+	o.Set("createShaderModule", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCreateShaderModule(dev, call)
 	})
-	o.Set("createComputePipeline", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	o.Set("createComputePipeline", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuCreateComputePipeline(dev, call)
 		})
 	})
-	o.Set("createComputePipelineAsync", func(call goja.FunctionCall) goja.Value {
+	o.Set("createComputePipelineAsync", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCreateComputePipelineAsync(dev, call)
 	})
-	o.Set("createBindGroupLayout", func(call goja.FunctionCall) goja.Value {
+	o.Set("createBindGroupLayout", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCreateBindGroupLayout(call)
 	})
-	o.Set("createPipelineLayout", func(call goja.FunctionCall) goja.Value {
+	o.Set("createPipelineLayout", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCreatePipelineLayout(call)
 	})
-	o.Set("createBindGroup", func(call goja.FunctionCall) goja.Value {
+	o.Set("createBindGroup", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCreateBindGroup(call)
 	})
-	o.Set("createCommandEncoder", func(call goja.FunctionCall) goja.Value {
+	o.Set("createCommandEncoder", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapGPUCommandEncoder(&gpuCommandEncoderState{dev: dev})
 	})
-	o.Set("createTexture", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	o.Set("createTexture", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuCreateTexture(dev, call)
 		})
 	})
-	o.Set("createRenderPipeline", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	o.Set("createRenderPipeline", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuCreateRenderPipeline(dev, call)
 		})
 	})
 
 	queue := b.vm.NewObject()
-	queue.Set("writeBuffer", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	queue.Set("writeBuffer", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuQueueWriteBuffer(call)
 		})
 	})
-	queue.Set("writeTexture", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	queue.Set("writeTexture", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuQueueWriteTexture(call)
 		})
 	})
-	queue.Set("submit", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(dev, goja.Undefined(), func() goja.Value {
+	queue.Set("submit", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuQueueSubmit(dev, call)
 		})
 	})
-	queue.Set("onSubmittedWorkDone", func(call goja.FunctionCall) goja.Value {
+	queue.Set("onSubmittedWorkDone", func(call jsvm.FunctionCall) jsvm.Value {
 		// Nothing can EVER be pending when this resolves: go-macos/metal's
 		// own Device.Run (which queue.submit uses, see gpuQueueSubmit)
 		// blocks until the GPU has finished, so by the time a submit() call
 		// returns, every unit of work it carried has already completed —
 		// matching this whole binding's own "settles synchronously"
 		// convention for every other Promise.
-		return b.resolved(goja.Undefined())
+		return b.resolved(jsvm.Undefined())
 	})
 	o.Set("queue", queue)
 
@@ -598,7 +598,7 @@ type gpuBufferState struct {
 	mapMode   int
 	mapOffset int
 	mapSize   int
-	views     []goja.ArrayBuffer
+	views     []jsvm.ArrayBuffer
 }
 
 const (
@@ -610,17 +610,17 @@ const (
 )
 
 // gpuCreateBuffer implements GPUDevice.createBuffer(descriptor).
-func (b *binder) gpuCreateBuffer(dev *metal.Device, call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateBuffer(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createBuffer: a GPUBufferDescriptor is required"))
 	}
 	sizeVal := desc.Get("size")
-	if sizeVal == nil || goja.IsUndefined(sizeVal) {
+	if sizeVal == nil || jsvm.IsUndefined(sizeVal) {
 		panic(b.vm.NewTypeError("createBuffer: size is required"))
 	}
 	usageVal := desc.Get("usage")
-	if usageVal == nil || goja.IsUndefined(usageVal) {
+	if usageVal == nil || jsvm.IsUndefined(usageVal) {
 		panic(b.vm.NewTypeError("createBuffer: usage is required"))
 	}
 	size := int(sizeVal.ToInteger())
@@ -652,35 +652,35 @@ func (b *binder) gpuCreateBuffer(dev *metal.Device, call goja.FunctionCall) goja
 // registry shape atomics.go's sharedBufferRegistry uses, kept per-binder
 // here since a GPUBuffer is never transferred across VMs the way a
 // SharedArrayBuffer is.
-func (b *binder) wrapGPUBuffer(st *gpuBufferState) *goja.Object {
+func (b *binder) wrapGPUBuffer(st *gpuBufferState) *jsvm.Object {
 	o := b.vm.NewObject()
 	if b.gpuBuffers == nil {
-		b.gpuBuffers = map[*goja.Object]*gpuBufferState{}
+		b.gpuBuffers = map[*jsvm.Object]*gpuBufferState{}
 	}
 	b.gpuBuffers[o] = st
 	o.Set("size", st.size)
 	o.Set("usage", st.usage)
-	b.accessor(o, "mapState", func() goja.Value { return b.vm.ToValue(st.mapState) }, nil)
+	b.accessor(o, "mapState", func() jsvm.Value { return b.vm.ToValue(st.mapState) }, nil)
 
-	o.Set("mapAsync", func(call goja.FunctionCall) goja.Value {
+	o.Set("mapAsync", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuBufferMapAsync(st, call)
 	})
-	o.Set("getMappedRange", func(call goja.FunctionCall) goja.Value {
+	o.Set("getMappedRange", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuBufferGetMappedRange(st, call)
 	})
-	o.Set("unmap", func(call goja.FunctionCall) goja.Value {
+	o.Set("unmap", func(call jsvm.FunctionCall) jsvm.Value {
 		b.gpuBufferUnmap(st)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("destroy", func(call goja.FunctionCall) goja.Value {
+	o.Set("destroy", func(call jsvm.FunctionCall) jsvm.Value {
 		b.gpuBufferUnmap(st)
 		st.buf.Close()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }
 
-func (b *binder) gpuBufferMapAsync(st *gpuBufferState, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuBufferMapAsync(st *gpuBufferState, call jsvm.FunctionCall) jsvm.Value {
 	promise, resolve, reject := b.vm.NewPromise()
 	if st.mapState != "unmapped" {
 		_ = reject(b.domException("OperationError", "mapAsync: buffer is not unmapped"))
@@ -688,11 +688,11 @@ func (b *binder) gpuBufferMapAsync(st *gpuBufferState, call goja.FunctionCall) g
 	}
 	mode := int(call.Argument(0).ToInteger())
 	offset := 0
-	if a := call.Argument(1); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(1); a != nil && !jsvm.IsUndefined(a) {
 		offset = int(a.ToInteger())
 	}
 	size := st.size - offset
-	if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 		size = int(a.ToInteger())
 	}
 	switch {
@@ -709,21 +709,21 @@ func (b *binder) gpuBufferMapAsync(st *gpuBufferState, call goja.FunctionCall) g
 	default:
 		st.mapState = "mapped"
 		st.mapMode, st.mapOffset, st.mapSize = mode, offset, size
-		_ = resolve(goja.Undefined())
+		_ = resolve(jsvm.Undefined())
 	}
 	return b.vm.ToValue(promise)
 }
 
-func (b *binder) gpuBufferGetMappedRange(st *gpuBufferState, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuBufferGetMappedRange(st *gpuBufferState, call jsvm.FunctionCall) jsvm.Value {
 	if st.mapState != "mapped" {
 		panic(b.domException("OperationError", "getMappedRange: buffer is not mapped"))
 	}
 	offset := 0
-	if a := call.Argument(0); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(0); a != nil && !jsvm.IsUndefined(a) {
 		offset = int(a.ToInteger())
 	}
 	size := st.mapSize - (offset - st.mapOffset)
-	if a := call.Argument(1); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(1); a != nil && !jsvm.IsUndefined(a) {
 		size = int(a.ToInteger())
 	}
 	if offset%8 != 0 || size%4 != 0 || offset < st.mapOffset || offset+size > st.mapOffset+st.mapSize {
@@ -749,8 +749,8 @@ func (b *binder) gpuBufferUnmap(st *gpuBufferState) {
 // data, [dataOffset, [size]]) — a direct copy into the buffer's own
 // zero-copy backing memory, valid at any time regardless of the buffer's
 // own mapState (spec: this is the one way to write an unmapped buffer).
-func (b *binder) gpuQueueWriteBuffer(call goja.FunctionCall) goja.Value {
-	bufObj, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuQueueWriteBuffer(call jsvm.FunctionCall) jsvm.Value {
+	bufObj, _ := call.Argument(0).(*jsvm.Object)
 	var st *gpuBufferState
 	if bufObj != nil {
 		st = b.gpuBuffers[bufObj]
@@ -764,11 +764,11 @@ func (b *binder) gpuQueueWriteBuffer(call goja.FunctionCall) goja.Value {
 		panic(b.vm.NewTypeError("writeBuffer: expected an ArrayBuffer or typed array view"))
 	}
 	dataOffset := 0
-	if a := call.Argument(3); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(3); a != nil && !jsvm.IsUndefined(a) {
 		dataOffset = int(a.ToInteger())
 	}
 	size := len(data) - dataOffset
-	if a := call.Argument(4); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(4); a != nil && !jsvm.IsUndefined(a) {
 		size = int(a.ToInteger())
 	}
 	if bufferOffset < 0 || size < 0 || dataOffset < 0 || dataOffset+size > len(data) || bufferOffset+size > st.size {
@@ -781,7 +781,7 @@ func (b *binder) gpuQueueWriteBuffer(call goja.FunctionCall) goja.Value {
 		b.panicValidation("writeBuffer: range out of bounds")
 	}
 	copy(st.buf.Bytes()[bufferOffset:bufferOffset+size], data[dataOffset:dataOffset+size])
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuShaderModuleState is the Go-level state behind one GPUShaderModule:
@@ -825,8 +825,8 @@ type gpuShaderModuleState struct {
 //     error; it stays exactly as before, surfaced only via
 //     getCompilationInfo() (as a best-effort diagnostic, unpositioned)
 //     or a later createComputePipeline throw.
-func (b *binder) gpuCreateShaderModule(dev *metal.Device, call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateShaderModule(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createShaderModule: a GPUShaderModuleDescriptor is required"))
 	}
@@ -868,9 +868,9 @@ func (b *binder) wgslCompilationMessages(err error) []interface{} {
 	return messages
 }
 
-func (b *binder) wrapGPUShaderModule(st *gpuShaderModuleState) *goja.Object {
+func (b *binder) wrapGPUShaderModule(st *gpuShaderModuleState) *jsvm.Object {
 	o := b.vm.NewObject()
-	o.Set("getCompilationInfo", func(call goja.FunctionCall) goja.Value {
+	o.Set("getCompilationInfo", func(call jsvm.FunctionCall) jsvm.Value {
 		var messages []interface{}
 		switch {
 		case st.wgslErr != nil:
@@ -890,7 +890,7 @@ func (b *binder) wrapGPUShaderModule(st *gpuShaderModuleState) *goja.Object {
 		return b.resolved(info)
 	})
 	if b.gpuShaderModules == nil {
-		b.gpuShaderModules = map[*goja.Object]*gpuShaderModuleState{}
+		b.gpuShaderModules = map[*jsvm.Object]*gpuShaderModuleState{}
 	}
 	b.gpuShaderModules[o] = st
 	return o
@@ -915,7 +915,7 @@ type gpuComputePipelineState struct {
 	// object identity the script passed into createPipelineLayout at that
 	// index, matching spec (a non-auto pipeline's own layout is fixed,
 	// not pipeline-specific).
-	explicitLayouts []*goja.Object
+	explicitLayouts []*jsvm.Object
 }
 
 // gpuBuildComputePipeline is createComputePipeline/createComputePipelineAsync's
@@ -942,14 +942,14 @@ type gpuComputePipelineState struct {
 // special-cased behaviour for createComputePipelineAsync specifically
 // (its own promise reports a compile failure directly, never through
 // pushErrorScope/popErrorScope).
-func (b *binder) gpuBuildComputePipeline(dev *metal.Device, call goja.FunctionCall) (*gpuComputePipelineState, goja.Value) {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuBuildComputePipeline(dev *metal.Device, call jsvm.FunctionCall) (*gpuComputePipelineState, jsvm.Value) {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		return nil, b.vm.NewTypeError("createComputePipeline: a GPUComputePipelineDescriptor is required")
 	}
-	var explicitLayouts []*goja.Object
+	var explicitLayouts []*jsvm.Object
 	layout := desc.Get("layout")
-	if layoutObj, ok := layout.(*goja.Object); ok {
+	if layoutObj, ok := layout.(*jsvm.Object); ok {
 		layouts, found := b.gpuPipelineLayouts[layoutObj]
 		if !found {
 			return nil, b.vm.NewTypeError("createComputePipeline: layout must be \"auto\" or a GPUPipelineLayout from createPipelineLayout()")
@@ -958,17 +958,17 @@ func (b *binder) gpuBuildComputePipeline(dev *metal.Device, call goja.FunctionCa
 	} else if layout == nil || layout.String() != "auto" {
 		return nil, b.vm.NewTypeError("createComputePipeline: layout must be \"auto\" or a GPUPipelineLayout from createPipelineLayout()")
 	}
-	computeObj, _ := desc.Get("compute").(*goja.Object)
+	computeObj, _ := desc.Get("compute").(*jsvm.Object)
 	if computeObj == nil {
 		return nil, b.vm.NewTypeError("createComputePipeline: a compute stage (GPUProgrammableStage) is required")
 	}
-	moduleObj, _ := computeObj.Get("module").(*goja.Object)
+	moduleObj, _ := computeObj.Get("module").(*jsvm.Object)
 	modState := b.gpuShaderModules[moduleObj]
 	if modState == nil {
 		return nil, b.vm.NewTypeError("createComputePipeline: compute.module must be a GPUShaderModule")
 	}
 	entryPoint := ""
-	if ep := computeObj.Get("entryPoint"); ep != nil && !goja.IsUndefined(ep) {
+	if ep := computeObj.Get("entryPoint"); ep != nil && !jsvm.IsUndefined(ep) {
 		entryPoint = ep.String()
 	}
 	var result *wgslmsl.Result
@@ -1026,7 +1026,7 @@ func (b *binder) gpuBuildComputePipeline(dev *metal.Device, call goja.FunctionCa
 // gpuBuildComputePipeline) propagates past this function unchanged — its
 // own caller (newGPUDevice's "createComputePipeline" closure) runs this
 // inside gpuGuard, which is what actually routes it to an error scope.
-func (b *binder) gpuCreateComputePipeline(dev *metal.Device, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuCreateComputePipeline(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
 	st, errVal := b.gpuBuildComputePipeline(dev, call)
 	if errVal != nil {
 		panic(errVal)
@@ -1044,10 +1044,10 @@ func (b *binder) gpuCreateComputePipeline(dev *metal.Device, call goja.FunctionC
 // through pushErrorScope/popErrorScope (see gpuBuildComputePipeline's
 // own doc comment) — so a panicValidation from inside it is recovered
 // HERE, locally, converting it straight to a rejection.
-func (b *binder) gpuCreateComputePipelineAsync(dev *metal.Device, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuCreateComputePipelineAsync(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
 	var st *gpuComputePipelineState
-	var errVal goja.Value
-	var validationErr *goja.Object
+	var errVal jsvm.Value
+	var validationErr *jsvm.Object
 	func() {
 		defer func() {
 			r := recover()
@@ -1071,9 +1071,9 @@ func (b *binder) gpuCreateComputePipelineAsync(dev *metal.Device, call goja.Func
 	return b.resolved(b.wrapGPUComputePipeline(st))
 }
 
-func (b *binder) wrapGPUComputePipeline(st *gpuComputePipelineState) *goja.Object {
+func (b *binder) wrapGPUComputePipeline(st *gpuComputePipelineState) *jsvm.Object {
 	o := b.vm.NewObject()
-	o.Set("getBindGroupLayout", func(call goja.FunctionCall) goja.Value {
+	o.Set("getBindGroupLayout", func(call jsvm.FunctionCall) jsvm.Value {
 		idx := int(call.Argument(0).ToInteger())
 		if st.explicitLayouts != nil {
 			if idx < 0 || idx >= len(st.explicitLayouts) {
@@ -1083,13 +1083,13 @@ func (b *binder) wrapGPUComputePipeline(st *gpuComputePipelineState) *goja.Objec
 		}
 		layoutObj := b.vm.NewObject()
 		if b.gpuBindGroupLayouts == nil {
-			b.gpuBindGroupLayouts = map[*goja.Object]*gpuBindGroupLayoutInfo{}
+			b.gpuBindGroupLayouts = map[*jsvm.Object]*gpuBindGroupLayoutInfo{}
 		}
 		b.gpuBindGroupLayouts[layoutObj] = &gpuBindGroupLayoutInfo{pipeline: st, group: idx}
 		return layoutObj
 	})
 	if b.gpuComputePipelines == nil {
-		b.gpuComputePipelines = map[*goja.Object]*gpuComputePipelineState{}
+		b.gpuComputePipelines = map[*jsvm.Object]*gpuComputePipelineState{}
 	}
 	b.gpuComputePipelines[o] = st
 	return o
@@ -1121,14 +1121,14 @@ type gpuBindGroupLayoutInfo struct {
 // JS-constructed layout object declares — so a layout object's only real
 // job, in this binding, is to be a recognizable handle createBindGroup()
 // and createPipelineLayout() accept.
-func (b *binder) gpuCreateBindGroupLayout(call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateBindGroupLayout(call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createBindGroupLayout: a GPUBindGroupLayoutDescriptor is required"))
 	}
 	layoutObj := b.vm.NewObject()
 	if b.gpuBindGroupLayouts == nil {
-		b.gpuBindGroupLayouts = map[*goja.Object]*gpuBindGroupLayoutInfo{}
+		b.gpuBindGroupLayouts = map[*jsvm.Object]*gpuBindGroupLayoutInfo{}
 	}
 	b.gpuBindGroupLayouts[layoutObj] = &gpuBindGroupLayoutInfo{group: -1}
 	return layoutObj
@@ -1143,19 +1143,19 @@ func (b *binder) gpuCreateBindGroupLayout(call goja.FunctionCall) goja.Value {
 // getBindGroupLayout). Registered by object identity in
 // b.gpuPipelineLayouts so createComputePipeline/createComputePipelineAsync
 // can recognize it later (gpuBuildComputePipeline).
-func (b *binder) gpuCreatePipelineLayout(call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreatePipelineLayout(call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createPipelineLayout: a GPUPipelineLayoutDescriptor is required"))
 	}
-	arr, _ := desc.Get("bindGroupLayouts").(*goja.Object)
+	arr, _ := desc.Get("bindGroupLayouts").(*jsvm.Object)
 	if arr == nil {
 		panic(b.vm.NewTypeError("createPipelineLayout: bindGroupLayouts is required"))
 	}
 	n := int(arr.Get("length").ToInteger())
-	layouts := make([]*goja.Object, n)
+	layouts := make([]*jsvm.Object, n)
 	for i := 0; i < n; i++ {
-		layoutObj, _ := arr.Get(strconv.Itoa(i)).(*goja.Object)
+		layoutObj, _ := arr.Get(strconv.Itoa(i)).(*jsvm.Object)
 		if layoutObj == nil || b.gpuBindGroupLayouts[layoutObj] == nil {
 			panic(b.vm.NewTypeError("createPipelineLayout: bindGroupLayouts entries must be GPUBindGroupLayout objects"))
 		}
@@ -1163,7 +1163,7 @@ func (b *binder) gpuCreatePipelineLayout(call goja.FunctionCall) goja.Value {
 	}
 	pipelineLayoutObj := b.vm.NewObject()
 	if b.gpuPipelineLayouts == nil {
-		b.gpuPipelineLayouts = map[*goja.Object][]*goja.Object{}
+		b.gpuPipelineLayouts = map[*jsvm.Object][]*jsvm.Object{}
 	}
 	b.gpuPipelineLayouts[pipelineLayoutObj] = layouts
 	return pipelineLayoutObj
@@ -1198,43 +1198,43 @@ type gpuBindGroupInfo struct {
 // wgslmsl's own storage-array-only scope ever needs); offset/size may now
 // describe any sub-range that resides inside the buffer (WebGPU §8.2.1),
 // not only the whole thing.
-func (b *binder) gpuCreateBindGroup(call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateBindGroup(call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createBindGroup: a GPUBindGroupDescriptor is required"))
 	}
-	layoutObj, _ := desc.Get("layout").(*goja.Object)
+	layoutObj, _ := desc.Get("layout").(*jsvm.Object)
 	info := b.gpuBindGroupLayouts[layoutObj]
 	if info == nil {
 		panic(b.vm.NewTypeError("createBindGroup: layout must come from pipeline.getBindGroupLayout()"))
 	}
-	entriesObj, _ := desc.Get("entries").(*goja.Object)
+	entriesObj, _ := desc.Get("entries").(*jsvm.Object)
 	if entriesObj == nil {
 		panic(b.vm.NewTypeError("createBindGroup: entries is required"))
 	}
 	n := int(entriesObj.Get("length").ToInteger())
 	bindings := map[int]gpuBoundBuffer{}
 	for i := 0; i < n; i++ {
-		entry, _ := entriesObj.Get(strconv.Itoa(i)).(*goja.Object)
+		entry, _ := entriesObj.Get(strconv.Itoa(i)).(*jsvm.Object)
 		if entry == nil {
 			panic(b.vm.NewTypeError("createBindGroup: entries must be GPUBindGroupEntry objects"))
 		}
 		bindingIdx := int(entry.Get("binding").ToInteger())
-		resObj, _ := entry.Get("resource").(*goja.Object)
+		resObj, _ := entry.Get("resource").(*jsvm.Object)
 		if resObj == nil {
 			panic(unsupportedJS(b, "createBindGroup: entry.resource must be a GPUBufferBinding ({buffer}) — samplers/textures are not supported"))
 		}
-		bufObj, _ := resObj.Get("buffer").(*goja.Object)
+		bufObj, _ := resObj.Get("buffer").(*jsvm.Object)
 		st := b.gpuBuffers[bufObj]
 		if st == nil {
 			panic(b.vm.NewTypeError("createBindGroup: entry.resource.buffer must be a GPUBuffer"))
 		}
 		offset := 0
-		if off := resObj.Get("offset"); off != nil && !goja.IsUndefined(off) {
+		if off := resObj.Get("offset"); off != nil && !jsvm.IsUndefined(off) {
 			offset = int(off.ToInteger())
 		}
 		size := st.size - offset
-		if sz := resObj.Get("size"); sz != nil && !goja.IsUndefined(sz) {
+		if sz := resObj.Get("size"); sz != nil && !jsvm.IsUndefined(sz) {
 			size = int(sz.ToInteger())
 		}
 		if offset < 0 || size <= 0 || offset+size > st.size {
@@ -1255,7 +1255,7 @@ func (b *binder) gpuCreateBindGroup(call goja.FunctionCall) goja.Value {
 	}
 	bgObj := b.vm.NewObject()
 	if b.gpuBindGroups == nil {
-		b.gpuBindGroups = map[*goja.Object]*gpuBindGroupInfo{}
+		b.gpuBindGroups = map[*jsvm.Object]*gpuBindGroupInfo{}
 	}
 	b.gpuBindGroups[bgObj] = &gpuBindGroupInfo{group: info.group, bindings: bindings}
 	return bgObj
@@ -1327,9 +1327,9 @@ type gpuRecordedCopy struct {
 	size                 int
 }
 
-func (b *binder) wrapGPUCommandEncoder(st *gpuCommandEncoderState) *goja.Object {
+func (b *binder) wrapGPUCommandEncoder(st *gpuCommandEncoderState) *jsvm.Object {
 	o := b.vm.NewObject()
-	o.Set("beginComputePass", func(call goja.FunctionCall) goja.Value {
+	o.Set("beginComputePass", func(call jsvm.FunctionCall) jsvm.Value {
 		if st.finished {
 			panic(b.vm.NewTypeError("beginComputePass: this command encoder has already finished"))
 		}
@@ -1339,20 +1339,20 @@ func (b *binder) wrapGPUCommandEncoder(st *gpuCommandEncoderState) *goja.Object 
 		st.passOpen = true
 		return b.wrapGPUComputePassEncoder(st)
 	})
-	o.Set("copyBufferToBuffer", func(call goja.FunctionCall) goja.Value {
+	o.Set("copyBufferToBuffer", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuCopyBufferToBuffer(st, call)
 	})
-	o.Set("beginRenderPass", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(st.dev, goja.Undefined(), func() goja.Value {
+	o.Set("beginRenderPass", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(st.dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuBeginRenderPass(st, call)
 		})
 	})
-	o.Set("copyTextureToBuffer", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(st.dev, goja.Undefined(), func() goja.Value {
+	o.Set("copyTextureToBuffer", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(st.dev, jsvm.Undefined(), func() jsvm.Value {
 			return b.gpuCopyTextureToBuffer(st, call)
 		})
 	})
-	o.Set("finish", func(call goja.FunctionCall) goja.Value {
+	o.Set("finish", func(call jsvm.FunctionCall) jsvm.Value {
 		if st.finished {
 			panic(b.vm.NewTypeError("finish: this command encoder has already finished"))
 		}
@@ -1368,7 +1368,7 @@ func (b *binder) wrapGPUCommandEncoder(st *gpuCommandEncoderState) *goja.Object 
 		st.finished = true
 		cbObj := b.vm.NewObject()
 		if b.gpuCommandBuffers == nil {
-			b.gpuCommandBuffers = map[*goja.Object]*gpuCommandEncoderState{}
+			b.gpuCommandBuffers = map[*jsvm.Object]*gpuCommandEncoderState{}
 		}
 		b.gpuCommandBuffers[cbObj] = st
 		return cbObj
@@ -1382,32 +1382,32 @@ func (b *binder) wrapGPUCommandEncoder(st *gpuCommandEncoderState) *goja.Object 
 // as the spec requires — setPipeline/setBindGroup only ever update this
 // closure-captured state, and dispatchWorkgroups reads whatever is current
 // at the moment it is called.
-func (b *binder) wrapGPUComputePassEncoder(enc *gpuCommandEncoderState) *goja.Object {
+func (b *binder) wrapGPUComputePassEncoder(enc *gpuCommandEncoderState) *jsvm.Object {
 	var curPipeline *gpuComputePipelineState
 	curBindGroups := map[int]*gpuBindGroupInfo{}
 
 	o := b.vm.NewObject()
-	o.Set("setPipeline", func(call goja.FunctionCall) goja.Value {
-		pObj, _ := call.Argument(0).(*goja.Object)
+	o.Set("setPipeline", func(call jsvm.FunctionCall) jsvm.Value {
+		pObj, _ := call.Argument(0).(*jsvm.Object)
 		p := b.gpuComputePipelines[pObj]
 		if p == nil {
 			panic(b.vm.NewTypeError("setPipeline: expected a GPUComputePipeline"))
 		}
 		curPipeline = p
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("setBindGroup", func(call goja.FunctionCall) goja.Value {
+	o.Set("setBindGroup", func(call jsvm.FunctionCall) jsvm.Value {
 		idx := int(call.Argument(0).ToInteger())
-		bgObj, _ := call.Argument(1).(*goja.Object)
+		bgObj, _ := call.Argument(1).(*jsvm.Object)
 		bg := b.gpuBindGroups[bgObj]
 		if bg == nil {
 			panic(b.vm.NewTypeError("setBindGroup: expected a GPUBindGroup"))
 		}
 		curBindGroups[idx] = bg
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("dispatchWorkgroups", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(enc.dev, goja.Undefined(), func() goja.Value {
+	o.Set("dispatchWorkgroups", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(enc.dev, jsvm.Undefined(), func() jsvm.Value {
 			// engine#447 review bug #7: dispatchWorkgroups records
 			// directly into enc.commands (gpuDispatchWorkgroups's own
 			// append), so unlike a render pass's draws a call after
@@ -1420,7 +1420,7 @@ func (b *binder) wrapGPUComputePassEncoder(enc *gpuCommandEncoderState) *goja.Ob
 			return b.gpuDispatchWorkgroups(enc, curPipeline, curBindGroups, call)
 		})
 	})
-	o.Set("end", func(call goja.FunctionCall) goja.Value {
+	o.Set("end", func(call jsvm.FunctionCall) jsvm.Value {
 		// engine#447 review bug #7: without this, end() called twice on
 		// the same pass is silently accepted both times (passOpen/
 		// passEnded already both idempotent-looking booleans), matching
@@ -1431,7 +1431,7 @@ func (b *binder) wrapGPUComputePassEncoder(enc *gpuCommandEncoderState) *goja.Ob
 		}
 		enc.passOpen = false
 		enc.passEnded = true
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }
@@ -1451,17 +1451,17 @@ func (b *binder) wrapGPUComputePassEncoder(enc *gpuCommandEncoderState) *goja.Ob
 // threadgroup shape when it differs from the WGSL source's own declared
 // size — stated here rather than silently wrong, since go-macos/metal has
 // no lower-level dispatch call this binding could use instead.
-func (b *binder) gpuDispatchWorkgroups(enc *gpuCommandEncoderState, pipeline *gpuComputePipelineState, bindGroups map[int]*gpuBindGroupInfo, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuDispatchWorkgroups(enc *gpuCommandEncoderState, pipeline *gpuComputePipelineState, bindGroups map[int]*gpuBindGroupInfo, call jsvm.FunctionCall) jsvm.Value {
 	if pipeline == nil {
 		b.panicValidation("dispatchWorkgroups: no pipeline is set")
 	}
 	x := int(call.Argument(0).ToInteger())
 	y := 1
-	if a := call.Argument(1); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(1); a != nil && !jsvm.IsUndefined(a) {
 		y = int(a.ToInteger())
 	}
 	z := 1
-	if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 		z = int(a.ToInteger())
 	}
 	ws := pipeline.result.WorkgroupSize
@@ -1503,7 +1503,7 @@ func (b *binder) gpuDispatchWorkgroups(enc *gpuCommandEncoderState, pipeline *gp
 		y:        y * ws[1],
 		z:        z * ws[2],
 	}})
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuCopyBufferToBuffer implements
@@ -1516,17 +1516,17 @@ func (b *binder) gpuDispatchWorkgroups(enc *gpuCommandEncoderState, pipeline *gp
 // be a multiple of 4 per spec. Recorded into enc.commands, not copied
 // immediately — see gpuRecordedCopy's own doc comment for why ordering
 // relative to dispatches matters and how gpuQueueSubmit preserves it.
-func (b *binder) gpuCopyBufferToBuffer(enc *gpuCommandEncoderState, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuCopyBufferToBuffer(enc *gpuCommandEncoderState, call jsvm.FunctionCall) jsvm.Value {
 	if enc.finished {
 		panic(b.vm.NewTypeError("copyBufferToBuffer: this command encoder has already finished"))
 	}
-	srcObj, _ := call.Argument(0).(*goja.Object)
+	srcObj, _ := call.Argument(0).(*jsvm.Object)
 	srcSt := b.gpuBuffers[srcObj]
 	if srcSt == nil {
 		panic(b.vm.NewTypeError("copyBufferToBuffer: source must be a GPUBuffer"))
 	}
 	srcOffset := int(call.Argument(1).ToInteger())
-	dstObj, _ := call.Argument(2).(*goja.Object)
+	dstObj, _ := call.Argument(2).(*jsvm.Object)
 	dstSt := b.gpuBuffers[dstObj]
 	if dstSt == nil {
 		panic(b.vm.NewTypeError("copyBufferToBuffer: destination must be a GPUBuffer"))
@@ -1542,7 +1542,7 @@ func (b *binder) gpuCopyBufferToBuffer(enc *gpuCommandEncoderState, call goja.Fu
 	enc.commands = append(enc.commands, gpuRecordedCommand{copy: &gpuRecordedCopy{
 		src: srcSt.buf, dst: dstSt.buf, srcOffset: srcOffset, dstOffset: dstOffset, size: size,
 	}})
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuQueueSubmit implements GPUQueue.submit(commandBuffers). Every
@@ -1556,15 +1556,15 @@ func (b *binder) gpuCopyBufferToBuffer(enc *gpuCommandEncoderState, call goja.Fu
 // doc comment for why batching a copy INSIDE the same dev.Run as the
 // dispatch it depends on would be a real, silent correctness bug, not
 // just a style choice).
-func (b *binder) gpuQueueSubmit(dev *metal.Device, call goja.FunctionCall) goja.Value {
-	arr, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuQueueSubmit(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
+	arr, _ := call.Argument(0).(*jsvm.Object)
 	if arr == nil {
 		panic(b.vm.NewTypeError("submit: expected a sequence of GPUCommandBuffer"))
 	}
 	n := int(arr.Get("length").ToInteger())
 	var commands []gpuRecordedCommand
 	for i := 0; i < n; i++ {
-		cbObj, _ := arr.Get(strconv.Itoa(i)).(*goja.Object)
+		cbObj, _ := arr.Get(strconv.Itoa(i)).(*jsvm.Object)
 		cb := b.gpuCommandBuffers[cbObj]
 		if cb == nil {
 			panic(b.vm.NewTypeError("submit: expected a GPUCommandBuffer"))
@@ -1637,13 +1637,13 @@ func (b *binder) gpuQueueSubmit(dev *metal.Device, call goja.FunctionCall) goja.
 	if err := runPending(); err != nil {
 		b.panicValidation(err.Error())
 	}
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // unsupportedJS reports a construct this binding's own deliberately bounded
 // WebGPU scope does not (yet) support, matching wgslmsl's own "clear, named
 // rejection, never a silently wrong or partial translation" convention.
-func unsupportedJS(b *binder, msg string) goja.Value {
+func unsupportedJS(b *binder, msg string) jsvm.Value {
 	return b.vm.NewTypeError("webgpu: unsupported: " + msg)
 }
 
@@ -1674,34 +1674,34 @@ type gpuExtent struct{ w, h, d int }
 // gpuGetInt reads an integer property that may be legitimately absent —
 // an optional dictionary member (GPUExtent3DDict.height/depthOrArrayLayers
 // both default to 1 per spec) or a short GPUExtent3D/GPUOrigin3D sequence
-// form. goja's own Object.Get returns a genuine Go nil for a missing
-// property (as opposed to goja.Undefined(), a non-nil Value, for one
+// form. Object.Get returns a genuine Go nil for a missing
+// property (as opposed to jsvm.Undefined(), a non-nil Value, for one
 // explicitly set to undefined) — calling ToInteger() on that nil
 // interface panics, so every spec-optional numeric read goes through
 // this instead of a raw obj.Get(key).ToInteger().
-func gpuGetInt(obj *goja.Object, key string, def int) int {
+func gpuGetInt(obj *jsvm.Object, key string, def int) int {
 	v := obj.Get(key)
-	if v == nil || goja.IsUndefined(v) {
+	if v == nil || jsvm.IsUndefined(v) {
 		return def
 	}
 	return int(v.ToInteger())
 }
 
 // gpuGetFloat is gpuGetInt's float counterpart, for GPUColor's own r/g/b/a.
-func gpuGetFloat(obj *goja.Object, key string, def float64) float64 {
+func gpuGetFloat(obj *jsvm.Object, key string, def float64) float64 {
 	v := obj.Get(key)
-	if v == nil || goja.IsUndefined(v) {
+	if v == nil || jsvm.IsUndefined(v) {
 		return def
 	}
 	return v.ToFloat()
 }
 
-func gpuReadExtent(v goja.Value) gpuExtent {
-	obj, ok := v.(*goja.Object)
+func gpuReadExtent(v jsvm.Value) gpuExtent {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return gpuExtent{}
 	}
-	if w := obj.Get("width"); w != nil && !goja.IsUndefined(w) {
+	if w := obj.Get("width"); w != nil && !jsvm.IsUndefined(w) {
 		return gpuExtent{
 			w: int(w.ToInteger()),
 			h: gpuGetInt(obj, "height", 1),
@@ -1718,14 +1718,14 @@ func gpuReadExtent(v goja.Value) gpuExtent {
 // gpuIsZeroOrigin reports whether v (a GPUOrigin3D: `{x, y, z}` or
 // `[x, y, z]`, every field defaulting to 0) is the all-zero origin — the
 // only one writeTexture/copyTextureToBuffer accept.
-func gpuIsZeroOrigin(v goja.Value) bool {
-	obj, ok := v.(*goja.Object)
+func gpuIsZeroOrigin(v jsvm.Value) bool {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return true
 	}
 	get := func(k string) int64 {
 		x := obj.Get(k)
-		if x == nil || goja.IsUndefined(x) {
+		if x == nil || jsvm.IsUndefined(x) {
 			return 0
 		}
 		return x.ToInteger()
@@ -1759,12 +1759,12 @@ func gpuVertexFormat(format string) (mf metal.VertexFormat, nComponents int, kin
 // gpuReadColor resolves a GPUColor (`{r, g, b, a}` or `[r, g, b, a]`) —
 // clearValue's own two accepted shapes (WebGPU §19.1's own GPUColor
 // union), for beginRenderPass's own colorAttachments[0].clearValue.
-func gpuReadColor(v goja.Value) [4]float64 {
-	obj, ok := v.(*goja.Object)
+func gpuReadColor(v jsvm.Value) [4]float64 {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return [4]float64{}
 	}
-	if r := obj.Get("r"); r != nil && !goja.IsUndefined(r) {
+	if r := obj.Get("r"); r != nil && !jsvm.IsUndefined(r) {
 		return [4]float64{r.ToFloat(), gpuGetFloat(obj, "g", 0), gpuGetFloat(obj, "b", 0), gpuGetFloat(obj, "a", 0)}
 	}
 	return [4]float64{gpuGetFloat(obj, "0", 0), gpuGetFloat(obj, "1", 0), gpuGetFloat(obj, "2", 0), gpuGetFloat(obj, "3", 0)}
@@ -1782,26 +1782,26 @@ func gpuReadColor(v goja.Value) [4]float64 {
 // matching createBuffer's own size<=0 check); an actual allocation failure
 // against go-macos/metal is GPU content validation (panicOutOfMemory,
 // matching createBuffer's own).
-func (b *binder) gpuCreateTexture(dev *metal.Device, call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateTexture(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createTexture: a GPUTextureDescriptor is required"))
 	}
 	fmtVal := desc.Get("format")
-	if fmtVal == nil || goja.IsUndefined(fmtVal) {
+	if fmtVal == nil || jsvm.IsUndefined(fmtVal) {
 		panic(b.vm.NewTypeError("createTexture: format is required"))
 	}
 	format := fmtVal.String()
 	if format != "r8uint" {
 		panic(unsupportedJS(b, "createTexture: unsupported texture format "+format))
 	}
-	if dim := desc.Get("dimension"); dim != nil && !goja.IsUndefined(dim) && dim.String() != "2d" {
+	if dim := desc.Get("dimension"); dim != nil && !jsvm.IsUndefined(dim) && dim.String() != "2d" {
 		panic(unsupportedJS(b, "createTexture: only dimension \"2d\" is supported"))
 	}
-	if m := desc.Get("mipLevelCount"); m != nil && !goja.IsUndefined(m) && m.ToInteger() != 1 {
+	if m := desc.Get("mipLevelCount"); m != nil && !jsvm.IsUndefined(m) && m.ToInteger() != 1 {
 		panic(unsupportedJS(b, "createTexture: only mipLevelCount 1 is supported"))
 	}
-	if s := desc.Get("sampleCount"); s != nil && !goja.IsUndefined(s) && s.ToInteger() != 1 {
+	if s := desc.Get("sampleCount"); s != nil && !jsvm.IsUndefined(s) && s.ToInteger() != 1 {
 		panic(unsupportedJS(b, "createTexture: only sampleCount 1 is supported"))
 	}
 	size := gpuReadExtent(desc.Get("size"))
@@ -1812,7 +1812,7 @@ func (b *binder) gpuCreateTexture(dev *metal.Device, call goja.FunctionCall) goj
 		panic(unsupportedJS(b, "createTexture: only a single 2D texture (depthOrArrayLayers 1) is supported"))
 	}
 	usageVal := desc.Get("usage")
-	if usageVal == nil || goja.IsUndefined(usageVal) {
+	if usageVal == nil || jsvm.IsUndefined(usageVal) {
 		panic(b.vm.NewTypeError("createTexture: usage is required"))
 	}
 	usage := int(usageVal.ToInteger())
@@ -1837,10 +1837,10 @@ func (b *binder) gpuCreateTexture(dev *metal.Device, call goja.FunctionCall) goj
 // in b.gpuTextures (the same by-object-identity registry shape gpuBuffers
 // uses) so createView/writeTexture/copyTextureToBuffer/beginRenderPass can
 // all recover the real *metal.Texture from the JS object identity alone.
-func (b *binder) wrapGPUTexture(st *gpuTextureState) *goja.Object {
+func (b *binder) wrapGPUTexture(st *gpuTextureState) *jsvm.Object {
 	o := b.vm.NewObject()
 	if b.gpuTextures == nil {
-		b.gpuTextures = map[*goja.Object]*gpuTextureState{}
+		b.gpuTextures = map[*jsvm.Object]*gpuTextureState{}
 	}
 	b.gpuTextures[o] = st
 	o.Set("width", st.width)
@@ -1851,12 +1851,12 @@ func (b *binder) wrapGPUTexture(st *gpuTextureState) *goja.Object {
 	o.Set("dimension", "2d")
 	o.Set("mipLevelCount", 1)
 	o.Set("sampleCount", 1)
-	o.Set("createView", func(call goja.FunctionCall) goja.Value {
+	o.Set("createView", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.gpuTextureCreateView(st, call)
 	})
-	o.Set("destroy", func(call goja.FunctionCall) goja.Value {
+	o.Set("destroy", func(call jsvm.FunctionCall) jsvm.Value {
 		st.tex.Close()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }
@@ -1869,33 +1869,33 @@ func (b *binder) wrapGPUTexture(st *gpuTextureState) *goja.Object {
 // a real one-mip/one-layer texture's only possible view would. Every
 // descriptor field that would need this binding to behave differently from
 // "the whole texture, as-is" is a named rejection (unsupportedJS).
-func (b *binder) gpuTextureCreateView(st *gpuTextureState, call goja.FunctionCall) goja.Value {
-	if desc, ok := call.Argument(0).(*goja.Object); ok {
-		if f := desc.Get("format"); f != nil && !goja.IsUndefined(f) && f.String() != st.format {
+func (b *binder) gpuTextureCreateView(st *gpuTextureState, call jsvm.FunctionCall) jsvm.Value {
+	if desc, ok := call.Argument(0).(*jsvm.Object); ok {
+		if f := desc.Get("format"); f != nil && !jsvm.IsUndefined(f) && f.String() != st.format {
 			panic(unsupportedJS(b, "createView: a view format different from the texture's own format is not supported"))
 		}
-		if d := desc.Get("dimension"); d != nil && !goja.IsUndefined(d) && d.String() != "2d" {
+		if d := desc.Get("dimension"); d != nil && !jsvm.IsUndefined(d) && d.String() != "2d" {
 			panic(unsupportedJS(b, "createView: only a \"2d\" view is supported"))
 		}
-		if a := desc.Get("aspect"); a != nil && !goja.IsUndefined(a) && a.String() != "all" {
+		if a := desc.Get("aspect"); a != nil && !jsvm.IsUndefined(a) && a.String() != "all" {
 			panic(unsupportedJS(b, "createView: only the \"all\" aspect is supported"))
 		}
-		if m := desc.Get("baseMipLevel"); m != nil && !goja.IsUndefined(m) && m.ToInteger() != 0 {
+		if m := desc.Get("baseMipLevel"); m != nil && !jsvm.IsUndefined(m) && m.ToInteger() != 0 {
 			panic(unsupportedJS(b, "createView: only baseMipLevel 0 is supported"))
 		}
-		if m := desc.Get("mipLevelCount"); m != nil && !goja.IsUndefined(m) && m.ToInteger() != 1 {
+		if m := desc.Get("mipLevelCount"); m != nil && !jsvm.IsUndefined(m) && m.ToInteger() != 1 {
 			panic(unsupportedJS(b, "createView: only a single mip level is supported"))
 		}
-		if a := desc.Get("baseArrayLayer"); a != nil && !goja.IsUndefined(a) && a.ToInteger() != 0 {
+		if a := desc.Get("baseArrayLayer"); a != nil && !jsvm.IsUndefined(a) && a.ToInteger() != 0 {
 			panic(unsupportedJS(b, "createView: only baseArrayLayer 0 is supported"))
 		}
-		if a := desc.Get("arrayLayerCount"); a != nil && !goja.IsUndefined(a) && a.ToInteger() != 1 {
+		if a := desc.Get("arrayLayerCount"); a != nil && !jsvm.IsUndefined(a) && a.ToInteger() != 1 {
 			panic(unsupportedJS(b, "createView: only a single array layer is supported"))
 		}
 	}
 	o := b.vm.NewObject()
 	if b.gpuTextureViews == nil {
-		b.gpuTextureViews = map[*goja.Object]*gpuTextureState{}
+		b.gpuTextureViews = map[*jsvm.Object]*gpuTextureState{}
 	}
 	b.gpuTextureViews[o] = st
 	return o
@@ -1909,12 +1909,12 @@ func (b *binder) gpuTextureCreateView(st *gpuTextureState, call goja.FunctionCal
 // data size that does not match offset/copy size is GPU content validation
 // (panicValidation), matching writeBuffer's own convention for the same
 // kind of bounds mismatch.
-func (b *binder) gpuQueueWriteTexture(call goja.FunctionCall) goja.Value {
-	destObj, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuQueueWriteTexture(call jsvm.FunctionCall) jsvm.Value {
+	destObj, _ := call.Argument(0).(*jsvm.Object)
 	if destObj == nil {
 		panic(b.vm.NewTypeError("writeTexture: destination must be a GPUImageCopyTexture"))
 	}
-	texObj, _ := destObj.Get("texture").(*goja.Object)
+	texObj, _ := destObj.Get("texture").(*jsvm.Object)
 	var st *gpuTextureState
 	if texObj != nil {
 		st = b.gpuTextures[texObj]
@@ -1922,26 +1922,26 @@ func (b *binder) gpuQueueWriteTexture(call goja.FunctionCall) goja.Value {
 	if st == nil {
 		panic(b.vm.NewTypeError("writeTexture: destination.texture must be a GPUTexture"))
 	}
-	if mip := destObj.Get("mipLevel"); mip != nil && !goja.IsUndefined(mip) && mip.ToInteger() != 0 {
+	if mip := destObj.Get("mipLevel"); mip != nil && !jsvm.IsUndefined(mip) && mip.ToInteger() != 0 {
 		panic(unsupportedJS(b, "writeTexture: only mipLevel 0 is supported"))
 	}
-	if origin := destObj.Get("origin"); origin != nil && !goja.IsUndefined(origin) && !gpuIsZeroOrigin(origin) {
+	if origin := destObj.Get("origin"); origin != nil && !jsvm.IsUndefined(origin) && !gpuIsZeroOrigin(origin) {
 		panic(unsupportedJS(b, "writeTexture: only a zero origin (a full-extent write) is supported"))
 	}
 	data, ok := bufferSourceBytes(call.Argument(1))
 	if !ok {
 		panic(b.vm.NewTypeError("writeTexture: data must be an ArrayBuffer or typed array view"))
 	}
-	layoutObj, _ := call.Argument(2).(*goja.Object)
+	layoutObj, _ := call.Argument(2).(*jsvm.Object)
 	if layoutObj == nil {
 		panic(b.vm.NewTypeError("writeTexture: dataLayout is required"))
 	}
 	offset := 0
-	if o := layoutObj.Get("offset"); o != nil && !goja.IsUndefined(o) {
+	if o := layoutObj.Get("offset"); o != nil && !jsvm.IsUndefined(o) {
 		offset = int(o.ToInteger())
 	}
 	bytesPerRow := st.width
-	if bpr := layoutObj.Get("bytesPerRow"); bpr != nil && !goja.IsUndefined(bpr) {
+	if bpr := layoutObj.Get("bytesPerRow"); bpr != nil && !jsvm.IsUndefined(bpr) {
 		bytesPerRow = int(bpr.ToInteger())
 	}
 	if bytesPerRow != st.width {
@@ -1958,7 +1958,7 @@ func (b *binder) gpuQueueWriteTexture(call goja.FunctionCall) goja.Value {
 	if err := st.tex.Replace(data[offset : offset+want]); err != nil {
 		b.panicValidation(err.Error())
 	}
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuBoundVertexBuffer is one vertex- or index-buffer binding recorded by
@@ -2029,22 +2029,22 @@ type gpuVertexSlot struct {
 //     only supported color format) and there may be no depthStencil
 //     state (go-macos/metal's own RenderPipelineDescriptor has no
 //     counterpart — named rejection).
-func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCall) goja.Value {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call jsvm.FunctionCall) jsvm.Value {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("createRenderPipeline: a GPURenderPipelineDescriptor is required"))
 	}
 	layout := desc.Get("layout")
-	if _, isObj := layout.(*goja.Object); isObj {
+	if _, isObj := layout.(*jsvm.Object); isObj {
 		panic(unsupportedJS(b, "createRenderPipeline: an explicit GPUPipelineLayout is not supported for a render pipeline"))
 	} else if layout == nil || layout.String() != "auto" {
 		panic(b.vm.NewTypeError("createRenderPipeline: layout must be \"auto\""))
 	}
-	if ds := desc.Get("depthStencil"); ds != nil && !goja.IsUndefined(ds) {
+	if ds := desc.Get("depthStencil"); ds != nil && !jsvm.IsUndefined(ds) {
 		panic(unsupportedJS(b, "createRenderPipeline: depthStencil is not supported"))
 	}
-	if prim, ok := desc.Get("primitive").(*goja.Object); ok {
-		if t := prim.Get("topology"); t != nil && !goja.IsUndefined(t) && t.String() != "triangle-list" {
+	if prim, ok := desc.Get("primitive").(*jsvm.Object); ok {
+		if t := prim.Get("topology"); t != nil && !jsvm.IsUndefined(t) && t.String() != "triangle-list" {
 			panic(unsupportedJS(b, "createRenderPipeline: only \"triangle-list\" topology is supported"))
 		}
 		// engine#447 review bug #8: cullMode/frontFace/unclippedDepth were
@@ -2054,13 +2054,13 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 		// gotten a pipeline that silently never culls anything, with no
 		// error at all. Named rejections instead, exactly like topology
 		// above, for any value other than the spec's own default.
-		if cm := prim.Get("cullMode"); cm != nil && !goja.IsUndefined(cm) && cm.String() != "none" {
+		if cm := prim.Get("cullMode"); cm != nil && !jsvm.IsUndefined(cm) && cm.String() != "none" {
 			panic(unsupportedJS(b, "createRenderPipeline: only \"none\" primitive.cullMode is supported"))
 		}
-		if ff := prim.Get("frontFace"); ff != nil && !goja.IsUndefined(ff) && ff.String() != "ccw" {
+		if ff := prim.Get("frontFace"); ff != nil && !jsvm.IsUndefined(ff) && ff.String() != "ccw" {
 			panic(unsupportedJS(b, "createRenderPipeline: only \"ccw\" primitive.frontFace is supported"))
 		}
-		if ud := prim.Get("unclippedDepth"); ud != nil && !goja.IsUndefined(ud) && ud.ToBoolean() {
+		if ud := prim.Get("unclippedDepth"); ud != nil && !jsvm.IsUndefined(ud) && ud.ToBoolean() {
 			panic(unsupportedJS(b, "createRenderPipeline: primitive.unclippedDepth is not supported"))
 		}
 	}
@@ -2070,26 +2070,26 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 	// render target's own sample count at draw time deep inside
 	// go-macos/metal instead of being refused up front, at the one place
 	// that actually knows the request was made.
-	if ms, ok := desc.Get("multisample").(*goja.Object); ok {
-		if c := ms.Get("count"); c != nil && !goja.IsUndefined(c) && c.ToInteger() != 1 {
+	if ms, ok := desc.Get("multisample").(*jsvm.Object); ok {
+		if c := ms.Get("count"); c != nil && !jsvm.IsUndefined(c) && c.ToInteger() != 1 {
 			panic(unsupportedJS(b, "createRenderPipeline: only multisample.count of 1 is supported"))
 		}
-		if a := ms.Get("alphaToCoverageEnabled"); a != nil && !goja.IsUndefined(a) && a.ToBoolean() {
+		if a := ms.Get("alphaToCoverageEnabled"); a != nil && !jsvm.IsUndefined(a) && a.ToBoolean() {
 			panic(unsupportedJS(b, "createRenderPipeline: multisample.alphaToCoverageEnabled is not supported"))
 		}
 	}
 
-	vertexObj, _ := desc.Get("vertex").(*goja.Object)
+	vertexObj, _ := desc.Get("vertex").(*jsvm.Object)
 	if vertexObj == nil {
 		panic(b.vm.NewTypeError("createRenderPipeline: a vertex stage (GPUVertexState) is required"))
 	}
-	vModObj, _ := vertexObj.Get("module").(*goja.Object)
+	vModObj, _ := vertexObj.Get("module").(*jsvm.Object)
 	vModState := b.gpuShaderModules[vModObj]
 	if vModState == nil {
 		panic(b.vm.NewTypeError("createRenderPipeline: vertex.module must be a GPUShaderModule"))
 	}
 	vEntryPoint := ""
-	if ep := vertexObj.Get("entryPoint"); ep != nil && !goja.IsUndefined(ep) {
+	if ep := vertexObj.Get("entryPoint"); ep != nil && !jsvm.IsUndefined(ep) {
 		vEntryPoint = ep.String()
 	}
 	// engine#447 review bug #8: vertex.constants (pipeline-overridable
@@ -2097,40 +2097,40 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 	// WGSL `override` value would have had that override silently dropped,
 	// with the shader always compiled using its own declared default
 	// instead, no error at all.
-	if c, ok := vertexObj.Get("constants").(*goja.Object); ok && c != nil {
+	if c, ok := vertexObj.Get("constants").(*jsvm.Object); ok && c != nil {
 		panic(unsupportedJS(b, "createRenderPipeline: vertex.constants is not supported"))
 	}
 
-	fragmentObj, _ := desc.Get("fragment").(*goja.Object)
+	fragmentObj, _ := desc.Get("fragment").(*jsvm.Object)
 	if fragmentObj == nil {
 		panic(b.vm.NewTypeError("createRenderPipeline: a fragment stage (GPUFragmentState) is required"))
 	}
-	fModObj, _ := fragmentObj.Get("module").(*goja.Object)
+	fModObj, _ := fragmentObj.Get("module").(*jsvm.Object)
 	fModState := b.gpuShaderModules[fModObj]
 	if fModState == nil {
 		panic(b.vm.NewTypeError("createRenderPipeline: fragment.module must be a GPUShaderModule"))
 	}
 	fEntryPoint := ""
-	if ep := fragmentObj.Get("entryPoint"); ep != nil && !goja.IsUndefined(ep) {
+	if ep := fragmentObj.Get("entryPoint"); ep != nil && !jsvm.IsUndefined(ep) {
 		fEntryPoint = ep.String()
 	}
-	if c, ok := fragmentObj.Get("constants").(*goja.Object); ok && c != nil {
+	if c, ok := fragmentObj.Get("constants").(*jsvm.Object); ok && c != nil {
 		panic(unsupportedJS(b, "createRenderPipeline: fragment.constants is not supported"))
 	}
 	if vModState.src != fModState.src {
 		panic(unsupportedJS(b, "createRenderPipeline: vertex.module and fragment.module must be the same GPUShaderModule"))
 	}
 
-	targetsArr, _ := fragmentObj.Get("targets").(*goja.Object)
+	targetsArr, _ := fragmentObj.Get("targets").(*jsvm.Object)
 	if targetsArr == nil || int(targetsArr.Get("length").ToInteger()) != 1 {
 		panic(unsupportedJS(b, "createRenderPipeline: exactly one fragment.targets entry is supported"))
 	}
-	target0, _ := targetsArr.Get("0").(*goja.Object)
+	target0, _ := targetsArr.Get("0").(*jsvm.Object)
 	if target0 == nil {
 		panic(unsupportedJS(b, "createRenderPipeline: fragment.targets[0].format must be \"r8uint\""))
 	}
 	target0FormatVal := target0.Get("format")
-	if target0FormatVal == nil || goja.IsUndefined(target0FormatVal) {
+	if target0FormatVal == nil || jsvm.IsUndefined(target0FormatVal) {
 		panic(b.vm.NewTypeError("createRenderPipeline: fragment.targets[0].format is required"))
 	}
 	if target0FormatVal.String() != "r8uint" {
@@ -2142,10 +2142,10 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 	// alpha blending (say) got a pipeline that silently always overwrites
 	// (no blending, full write mask), with no error. writeMask's own
 	// spec default is GPUColorWrite.ALL (0xF); blend's is "no blend state".
-	if bl := target0.Get("blend"); bl != nil && !goja.IsUndefined(bl) {
+	if bl := target0.Get("blend"); bl != nil && !jsvm.IsUndefined(bl) {
 		panic(unsupportedJS(b, "createRenderPipeline: fragment.targets[0].blend is not supported"))
 	}
-	if wm := target0.Get("writeMask"); wm != nil && !goja.IsUndefined(wm) && wm.ToInteger() != 0xF {
+	if wm := target0.Get("writeMask"); wm != nil && !jsvm.IsUndefined(wm) && wm.ToInteger() != 0xF {
 		panic(unsupportedJS(b, "createRenderPipeline: fragment.targets[0].writeMask must be GPUColorWrite.ALL"))
 	}
 
@@ -2164,16 +2164,16 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 	seen := map[int]bool{}
 	var attrs []metal.VertexAttribute
 	var layouts []metal.VertexLayout
-	buffersArr, _ := vertexObj.Get("buffers").(*goja.Object)
+	buffersArr, _ := vertexObj.Get("buffers").(*jsvm.Object)
 	if buffersArr != nil {
 		n := int(buffersArr.Get("length").ToInteger())
 		for bi := 0; bi < n; bi++ {
-			bufLayout, _ := buffersArr.Get(strconv.Itoa(bi)).(*goja.Object)
+			bufLayout, _ := buffersArr.Get(strconv.Itoa(bi)).(*jsvm.Object)
 			if bufLayout == nil {
 				continue
 			}
 			strideVal := bufLayout.Get("arrayStride")
-			if strideVal == nil || goja.IsUndefined(strideVal) {
+			if strideVal == nil || jsvm.IsUndefined(strideVal) {
 				panic(b.vm.NewTypeError("createRenderPipeline: vertex.buffers[].arrayStride is required"))
 			}
 			// engine#447 review bug #8: stepMode was read nowhere in this
@@ -2182,23 +2182,23 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 			// mode (per-instance, not per-vertex, attribute advance) got
 			// an ordinary per-vertex layout silently, no error, which only
 			// shows up as visibly wrong instanced geometry at draw time.
-			if sm := bufLayout.Get("stepMode"); sm != nil && !goja.IsUndefined(sm) && sm.String() != "vertex" {
+			if sm := bufLayout.Get("stepMode"); sm != nil && !jsvm.IsUndefined(sm) && sm.String() != "vertex" {
 				panic(unsupportedJS(b, "createRenderPipeline: only \"vertex\" vertex.buffers[].stepMode is supported"))
 			}
 			stride := int(strideVal.ToInteger())
 			layouts = append(layouts, metal.VertexLayout{BufferIndex: bi, Stride: stride})
-			attrsArr, _ := bufLayout.Get("attributes").(*goja.Object)
+			attrsArr, _ := bufLayout.Get("attributes").(*jsvm.Object)
 			if attrsArr == nil {
 				continue
 			}
 			an := int(attrsArr.Get("length").ToInteger())
 			for ai := 0; ai < an; ai++ {
-				attr, _ := attrsArr.Get(strconv.Itoa(ai)).(*goja.Object)
+				attr, _ := attrsArr.Get(strconv.Itoa(ai)).(*jsvm.Object)
 				if attr == nil {
 					continue
 				}
 				formatVal := attr.Get("format")
-				if formatVal == nil || goja.IsUndefined(formatVal) {
+				if formatVal == nil || jsvm.IsUndefined(formatVal) {
 					panic(b.vm.NewTypeError("createRenderPipeline: vertex attribute format is required"))
 				}
 				formatStr := formatVal.String()
@@ -2207,7 +2207,7 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 					panic(unsupportedJS(b, "createRenderPipeline: unsupported vertex format "+formatStr))
 				}
 				locVal := attr.Get("shaderLocation")
-				if locVal == nil || goja.IsUndefined(locVal) {
+				if locVal == nil || jsvm.IsUndefined(locVal) {
 					panic(b.vm.NewTypeError("createRenderPipeline: vertex attribute shaderLocation is required"))
 				}
 				loc := int(locVal.ToInteger())
@@ -2219,7 +2219,7 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 					b.panicValidation(fmt.Sprintf("createRenderPipeline: attribute at @location(%d) does not match the shader's own input type", loc))
 				}
 				offsetVal := attr.Get("offset")
-				if offsetVal == nil || goja.IsUndefined(offsetVal) {
+				if offsetVal == nil || jsvm.IsUndefined(offsetVal) {
 					panic(b.vm.NewTypeError("createRenderPipeline: vertex attribute offset is required"))
 				}
 				seen[loc] = true
@@ -2260,10 +2260,10 @@ func (b *binder) gpuCreateRenderPipeline(dev *metal.Device, call goja.FunctionCa
 	return b.wrapGPURenderPipeline(&gpuRenderPipelineState{pipe: pipe, vertexSlots: vertexSlots})
 }
 
-func (b *binder) wrapGPURenderPipeline(st *gpuRenderPipelineState) *goja.Object {
+func (b *binder) wrapGPURenderPipeline(st *gpuRenderPipelineState) *jsvm.Object {
 	o := b.vm.NewObject()
 	if b.gpuRenderPipelines == nil {
-		b.gpuRenderPipelines = map[*goja.Object]*gpuRenderPipelineState{}
+		b.gpuRenderPipelines = map[*jsvm.Object]*gpuRenderPipelineState{}
 	}
 	b.gpuRenderPipelines[o] = st
 	return o
@@ -2322,29 +2322,29 @@ type gpuRecordedTextureCopy struct {
 // StoreAction, clearValue resolved by gpuReadColor. Reuses passOpen/
 // passEnded exactly as beginComputePass does (gpuCommandEncoderState's own
 // doc comment: at most one pass, compute OR render, per encoder).
-func (b *binder) gpuBeginRenderPass(st *gpuCommandEncoderState, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuBeginRenderPass(st *gpuCommandEncoderState, call jsvm.FunctionCall) jsvm.Value {
 	if st.finished {
 		panic(b.vm.NewTypeError("beginRenderPass: this command encoder has already finished"))
 	}
 	if st.passOpen || st.passEnded {
 		panic(unsupportedJS(b, "beginRenderPass: only one pass (compute or render) per command encoder is supported"))
 	}
-	desc, _ := call.Argument(0).(*goja.Object)
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("beginRenderPass: a GPURenderPassDescriptor is required"))
 	}
-	if ds := desc.Get("depthStencilAttachment"); ds != nil && !goja.IsUndefined(ds) {
+	if ds := desc.Get("depthStencilAttachment"); ds != nil && !jsvm.IsUndefined(ds) {
 		panic(unsupportedJS(b, "beginRenderPass: depthStencilAttachment is not supported"))
 	}
-	colorsArr, _ := desc.Get("colorAttachments").(*goja.Object)
+	colorsArr, _ := desc.Get("colorAttachments").(*jsvm.Object)
 	if colorsArr == nil || int(colorsArr.Get("length").ToInteger()) != 1 {
 		panic(unsupportedJS(b, "beginRenderPass: exactly one colorAttachments entry is supported"))
 	}
-	ca, _ := colorsArr.Get("0").(*goja.Object)
+	ca, _ := colorsArr.Get("0").(*jsvm.Object)
 	if ca == nil {
 		panic(b.vm.NewTypeError("beginRenderPass: colorAttachments[0] is required"))
 	}
-	viewObj, _ := ca.Get("view").(*goja.Object)
+	viewObj, _ := ca.Get("view").(*jsvm.Object)
 	var texSt *gpuTextureState
 	if viewObj != nil {
 		texSt = b.gpuTextureViews[viewObj]
@@ -2359,7 +2359,7 @@ func (b *binder) gpuBeginRenderPass(st *gpuCommandEncoderState, call goja.Functi
 		b.panicValidation("beginRenderPass: the attachment's texture was not created with RENDER_ATTACHMENT usage")
 	}
 	load := metal.LoadActionLoad
-	if lv := ca.Get("loadOp"); lv != nil && !goja.IsUndefined(lv) {
+	if lv := ca.Get("loadOp"); lv != nil && !jsvm.IsUndefined(lv) {
 		switch lv.String() {
 		case "clear":
 			load = metal.LoadActionClear
@@ -2370,7 +2370,7 @@ func (b *binder) gpuBeginRenderPass(st *gpuCommandEncoderState, call goja.Functi
 		}
 	}
 	store := metal.StoreActionStore
-	if sv := ca.Get("storeOp"); sv != nil && !goja.IsUndefined(sv) {
+	if sv := ca.Get("storeOp"); sv != nil && !jsvm.IsUndefined(sv) {
 		switch sv.String() {
 		case "store":
 			store = metal.StoreActionStore
@@ -2381,7 +2381,7 @@ func (b *binder) gpuBeginRenderPass(st *gpuCommandEncoderState, call goja.Functi
 		}
 	}
 	var clear [4]float64
-	if cv := ca.Get("clearValue"); cv != nil && !goja.IsUndefined(cv) {
+	if cv := ca.Get("clearValue"); cv != nil && !jsvm.IsUndefined(cv) {
 		clear = gpuReadColor(cv)
 	}
 	st.passOpen = true
@@ -2406,40 +2406,40 @@ func copyVertexBuffers(vbs map[int]gpuBoundVertexBuffer) map[int]gpuBoundVertexB
 // state (the current pipeline, every vertex buffer slot, the index
 // buffer) persists across multiple draw()/drawIndexed() calls within the
 // SAME pass, exactly as setPipeline/setBindGroup do for a compute pass.
-func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gpuRecordedRenderPass) *goja.Object {
+func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gpuRecordedRenderPass) *jsvm.Object {
 	var curPipeline *gpuRenderPipelineState
 	vertexBuffers := map[int]gpuBoundVertexBuffer{}
 	var curIndexBuffer *gpuBoundVertexBuffer
 
 	o := b.vm.NewObject()
-	o.Set("setPipeline", func(call goja.FunctionCall) goja.Value {
-		pObj, _ := call.Argument(0).(*goja.Object)
+	o.Set("setPipeline", func(call jsvm.FunctionCall) jsvm.Value {
+		pObj, _ := call.Argument(0).(*jsvm.Object)
 		p := b.gpuRenderPipelines[pObj]
 		if p == nil {
 			panic(b.vm.NewTypeError("setPipeline: expected a GPURenderPipeline"))
 		}
 		curPipeline = p
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("setVertexBuffer", func(call goja.FunctionCall) goja.Value {
+	o.Set("setVertexBuffer", func(call jsvm.FunctionCall) jsvm.Value {
 		slot := int(call.Argument(0).ToInteger())
-		bufObj, _ := call.Argument(1).(*goja.Object)
+		bufObj, _ := call.Argument(1).(*jsvm.Object)
 		bst := b.gpuBuffers[bufObj]
 		if bst == nil {
 			panic(b.vm.NewTypeError("setVertexBuffer: expected a GPUBuffer"))
 		}
 		offset := 0
-		if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+		if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 			offset = int(a.ToInteger())
 		}
 		if offset < 0 || offset > bst.size {
 			panic(b.vm.NewTypeError("setVertexBuffer: offset out of range for this buffer"))
 		}
 		vertexBuffers[slot] = gpuBoundVertexBuffer{buf: bst.buf, offset: offset, size: bst.size}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("setIndexBuffer", func(call goja.FunctionCall) goja.Value {
-		bufObj, _ := call.Argument(0).(*goja.Object)
+	o.Set("setIndexBuffer", func(call jsvm.FunctionCall) jsvm.Value {
+		bufObj, _ := call.Argument(0).(*jsvm.Object)
 		bst := b.gpuBuffers[bufObj]
 		if bst == nil {
 			panic(b.vm.NewTypeError("setIndexBuffer: expected a GPUBuffer"))
@@ -2449,7 +2449,7 @@ func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gp
 			panic(unsupportedJS(b, "setIndexBuffer: only \"uint32\" indices are supported"))
 		}
 		offset := 0
-		if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+		if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 			offset = int(a.ToInteger())
 		}
 		if offset < 0 || offset > bst.size {
@@ -2457,10 +2457,10 @@ func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gp
 		}
 		ib := gpuBoundVertexBuffer{buf: bst.buf, offset: offset, size: bst.size}
 		curIndexBuffer = &ib
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("draw", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(enc.dev, goja.Undefined(), func() goja.Value {
+	o.Set("draw", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(enc.dev, jsvm.Undefined(), func() jsvm.Value {
 			// engine#447 review bug #7: draw()/drawIndexed() after end()
 			// must not still execute — state.draws is only flushed into
 			// enc.commands by end() (below), but a call reaching here
@@ -2473,15 +2473,15 @@ func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gp
 			return b.gpuDraw(state, curPipeline, vertexBuffers, call)
 		})
 	})
-	o.Set("drawIndexed", func(call goja.FunctionCall) goja.Value {
-		return b.gpuGuard(enc.dev, goja.Undefined(), func() goja.Value {
+	o.Set("drawIndexed", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.gpuGuard(enc.dev, jsvm.Undefined(), func() jsvm.Value {
 			if !enc.passOpen {
 				panic(b.vm.NewTypeError("drawIndexed: this pass has already ended"))
 			}
 			return b.gpuDrawIndexed(state, curPipeline, vertexBuffers, curIndexBuffer, call)
 		})
 	})
-	o.Set("end", func(call goja.FunctionCall) goja.Value {
+	o.Set("end", func(call jsvm.FunctionCall) jsvm.Value {
 		// engine#447 review bug #7: end() called twice must not re-run
 		// the pass — without this guard, a second end() re-appends the
 		// SAME state (and its by-now-possibly-grown state.draws, if a
@@ -2494,28 +2494,28 @@ func (b *binder) wrapGPURenderPassEncoder(enc *gpuCommandEncoderState, state *gp
 		enc.passOpen = false
 		enc.passEnded = true
 		enc.commands = append(enc.commands, gpuRecordedCommand{render: state})
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }
 
 // gpuDraw implements GPURenderPassEncoder.draw(vertexCount,
 // [instanceCount, [firstVertex, [firstInstance]]]).
-func (b *binder) gpuDraw(state *gpuRecordedRenderPass, pipeline *gpuRenderPipelineState, vbs map[int]gpuBoundVertexBuffer, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuDraw(state *gpuRecordedRenderPass, pipeline *gpuRenderPipelineState, vbs map[int]gpuBoundVertexBuffer, call jsvm.FunctionCall) jsvm.Value {
 	if pipeline == nil {
 		b.panicValidation("draw: no pipeline is set")
 	}
 	vertexCount := int(call.Argument(0).ToInteger())
 	instanceCount := 1
-	if a := call.Argument(1); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(1); a != nil && !jsvm.IsUndefined(a) {
 		instanceCount = int(a.ToInteger())
 	}
 	firstVertex := 0
-	if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 		firstVertex = int(a.ToInteger())
 	}
 	firstInstance := 0
-	if a := call.Argument(3); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(3); a != nil && !jsvm.IsUndefined(a) {
 		firstInstance = int(a.ToInteger())
 	}
 	if vertexCount < 0 || instanceCount < 0 || firstVertex < 0 || firstInstance < 0 {
@@ -2527,7 +2527,7 @@ func (b *binder) gpuDraw(state *gpuRecordedRenderPass, pipeline *gpuRenderPipeli
 		vertexCount: vertexCount, instanceCount: instanceCount,
 		firstVertex: firstVertex, firstInstance: firstInstance,
 	})
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuValidateVertexBuffers is draw's own bounds check (engine#447 review
@@ -2614,7 +2614,7 @@ func (b *binder) gpuValidateIndexedVertexBuffers(pipeline *gpuRenderPipelineStat
 // indices only, this binding's own setIndexBuffer restriction) since
 // go-macos/metal's own RenderEncoder.DrawIndexed has no separate
 // firstIndex parameter.
-func (b *binder) gpuDrawIndexed(state *gpuRecordedRenderPass, pipeline *gpuRenderPipelineState, vbs map[int]gpuBoundVertexBuffer, ib *gpuBoundVertexBuffer, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuDrawIndexed(state *gpuRecordedRenderPass, pipeline *gpuRenderPipelineState, vbs map[int]gpuBoundVertexBuffer, ib *gpuBoundVertexBuffer, call jsvm.FunctionCall) jsvm.Value {
 	if pipeline == nil {
 		b.panicValidation("drawIndexed: no pipeline is set")
 	}
@@ -2623,19 +2623,19 @@ func (b *binder) gpuDrawIndexed(state *gpuRecordedRenderPass, pipeline *gpuRende
 	}
 	indexCount := int(call.Argument(0).ToInteger())
 	instanceCount := 1
-	if a := call.Argument(1); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(1); a != nil && !jsvm.IsUndefined(a) {
 		instanceCount = int(a.ToInteger())
 	}
 	firstIndex := 0
-	if a := call.Argument(2); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(2); a != nil && !jsvm.IsUndefined(a) {
 		firstIndex = int(a.ToInteger())
 	}
 	baseVertex := 0
-	if a := call.Argument(3); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(3); a != nil && !jsvm.IsUndefined(a) {
 		baseVertex = int(a.ToInteger())
 	}
 	firstInstance := 0
-	if a := call.Argument(4); a != nil && !goja.IsUndefined(a) {
+	if a := call.Argument(4); a != nil && !jsvm.IsUndefined(a) {
 		firstInstance = int(a.ToInteger())
 	}
 	if indexCount < 0 || instanceCount < 0 || firstIndex < 0 || firstInstance < 0 {
@@ -2654,7 +2654,7 @@ func (b *binder) gpuDrawIndexed(state *gpuRecordedRenderPass, pipeline *gpuRende
 		indexCount: indexCount, instanceCount: instanceCount,
 		baseVertex: baseVertex, firstInstance: firstInstance,
 	})
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // gpuCopyTextureToBuffer implements
@@ -2664,15 +2664,15 @@ func (b *binder) gpuDrawIndexed(state *gpuRecordedRenderPass, pipeline *gpuRende
 // restriction writeTexture itself has (see its own doc comment). Recorded
 // into enc.commands, not copied immediately — gpuRecordedTextureCopy's
 // own doc comment for why ordering relative to a render pass matters.
-func (b *binder) gpuCopyTextureToBuffer(enc *gpuCommandEncoderState, call goja.FunctionCall) goja.Value {
+func (b *binder) gpuCopyTextureToBuffer(enc *gpuCommandEncoderState, call jsvm.FunctionCall) jsvm.Value {
 	if enc.finished {
 		panic(b.vm.NewTypeError("copyTextureToBuffer: this command encoder has already finished"))
 	}
-	srcObj, _ := call.Argument(0).(*goja.Object)
+	srcObj, _ := call.Argument(0).(*jsvm.Object)
 	if srcObj == nil {
 		panic(b.vm.NewTypeError("copyTextureToBuffer: source must be a GPUImageCopyTexture"))
 	}
-	texObj, _ := srcObj.Get("texture").(*goja.Object)
+	texObj, _ := srcObj.Get("texture").(*jsvm.Object)
 	var texSt *gpuTextureState
 	if texObj != nil {
 		texSt = b.gpuTextures[texObj]
@@ -2680,17 +2680,17 @@ func (b *binder) gpuCopyTextureToBuffer(enc *gpuCommandEncoderState, call goja.F
 	if texSt == nil {
 		panic(b.vm.NewTypeError("copyTextureToBuffer: source.texture must be a GPUTexture"))
 	}
-	if mip := srcObj.Get("mipLevel"); mip != nil && !goja.IsUndefined(mip) && mip.ToInteger() != 0 {
+	if mip := srcObj.Get("mipLevel"); mip != nil && !jsvm.IsUndefined(mip) && mip.ToInteger() != 0 {
 		panic(unsupportedJS(b, "copyTextureToBuffer: only mipLevel 0 is supported"))
 	}
-	if origin := srcObj.Get("origin"); origin != nil && !goja.IsUndefined(origin) && !gpuIsZeroOrigin(origin) {
+	if origin := srcObj.Get("origin"); origin != nil && !jsvm.IsUndefined(origin) && !gpuIsZeroOrigin(origin) {
 		panic(unsupportedJS(b, "copyTextureToBuffer: only a zero origin (a full-extent copy) is supported"))
 	}
-	dstObj, _ := call.Argument(1).(*goja.Object)
+	dstObj, _ := call.Argument(1).(*jsvm.Object)
 	if dstObj == nil {
 		panic(b.vm.NewTypeError("copyTextureToBuffer: destination must be a GPUImageCopyBuffer"))
 	}
-	bufObj, _ := dstObj.Get("buffer").(*goja.Object)
+	bufObj, _ := dstObj.Get("buffer").(*jsvm.Object)
 	var bufSt *gpuBufferState
 	if bufObj != nil {
 		bufSt = b.gpuBuffers[bufObj]
@@ -2699,11 +2699,11 @@ func (b *binder) gpuCopyTextureToBuffer(enc *gpuCommandEncoderState, call goja.F
 		panic(b.vm.NewTypeError("copyTextureToBuffer: destination.buffer must be a GPUBuffer"))
 	}
 	offset := 0
-	if o := dstObj.Get("offset"); o != nil && !goja.IsUndefined(o) {
+	if o := dstObj.Get("offset"); o != nil && !jsvm.IsUndefined(o) {
 		offset = int(o.ToInteger())
 	}
 	bytesPerRow := texSt.width
-	if bpr := dstObj.Get("bytesPerRow"); bpr != nil && !goja.IsUndefined(bpr) {
+	if bpr := dstObj.Get("bytesPerRow"); bpr != nil && !jsvm.IsUndefined(bpr) {
 		bytesPerRow = int(bpr.ToInteger())
 	}
 	if bytesPerRow != texSt.width {
@@ -2720,5 +2720,5 @@ func (b *binder) gpuCopyTextureToBuffer(enc *gpuCommandEncoderState, call goja.F
 	enc.commands = append(enc.commands, gpuRecordedCommand{textureCopy: &gpuRecordedTextureCopy{
 		tex: texSt.tex, dst: bufSt.buf, dstOffset: offset, size: want,
 	}})
-	return goja.Undefined()
+	return jsvm.Undefined()
 }

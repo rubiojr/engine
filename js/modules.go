@@ -15,35 +15,21 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
-	"github.com/evanw/esbuild/pkg/api"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
 
 // ES modules.
 //
-// goja has no modules: its parser takes import and export for reserved
-// words, and it has no module records to link. So each module is rewritten
-// on its own, by esbuild, as a CommonJS function of (module, exports,
-// require), and this file is the loader behind that require: a module map
-// keyed by address, as a browser has, in which every module is fetched,
-// rewritten and evaluated once.
+// The VM links and evaluates modules itself. This file is the host side of
+// that: where a specifier leads, by the page's import map, and the text of
+// the module at an address, fetched once. import declarations, import() in
+// a module or a classic script and import.meta.url all go through it.
 //
-// One module, one function is what keeps a module's own address: a
-// relative import(), a bare specifier of the page's import map and
-// import.meta.url all resolve from the module they are written in, and two
-// modules that import a third get the same one. Bundling the page's graph
-// into one script, as this engine did before, loses all three: a webpack
-// runtime that loads its chunks with import("./" + name), or an app that
-// takes React from an import map in a dozen chunks, cannot run that way.
-//
-// A static import is a require() at the head of the function, so a graph
-// is evaluated depth first and in order, as modules without top-level
-// await are. A dynamic import() is a require() behind a promise: the
-// module is fetched when the import runs, not before. The fetches of a
-// static graph would then come one at a time, so the graph is fetched
-// ahead, in parallel, before its first module is evaluated.
+// A module is fetched when the VM asks for it, which for a static graph is
+// one module at a time. So the graph is fetched ahead, in parallel, before
+// its first module is evaluated.
 
 const (
 	// maxModuleFetches and maxModuleSourceBytes bound what the modules of
@@ -64,11 +50,11 @@ const (
 	modulePrefetchWorkers = 8
 )
 
-// moduleSource is a module as it was fetched and rewritten. It is made
-// once, by whoever asks first: the fetch ahead or the import itself.
+// moduleSource is a module as it was fetched. It is made once, by whoever
+// asks first: the fetch ahead or the import itself.
 type moduleSource struct {
 	once sync.Once
-	// code is the module as a CommonJS function expression.
+	// code is the module's text.
 	code string
 	// imports are the specifiers of the module's static imports, as far as
 	// a look at its text can tell: they say what to fetch ahead, no more.
@@ -84,14 +70,6 @@ type moduleSources struct {
 	byURL   map[string]*moduleSource
 	fetched int
 	bytes   int
-}
-
-// moduleRecord is a module of the page's module map: its module object,
-// whose exports property is what importing it gives, and the error that
-// evaluating it ended with, which every later import of it gets again.
-type moduleRecord struct {
-	module *goja.Object
-	err    error
 }
 
 // documentImportMap is the page's import map, read when the first module
@@ -112,89 +90,41 @@ func (b *binder) resolveModule(importer, spec string) (string, bool) {
 	return b.documentImportMap().resolveModuleSpecifier(importer, spec)
 }
 
-// makeRequireFn returns the require() of the module or script at fromURL:
-// specifiers resolve against that address, and what it gives is the
-// module's exports. A module that cannot be had is an exception in the
-// importing code, as a failed import is.
-func (b *binder) makeRequireFn(fromURL string) func(goja.FunctionCall) goja.Value {
-	return func(call goja.FunctionCall) goja.Value {
-		spec := call.Argument(0).String()
-		abs, ok := b.resolveModule(fromURL, spec)
-		if !ok {
-			panic(b.vm.NewTypeError(fmt.Sprintf("Failed to resolve module specifier %q", spec)))
-		}
-		exports, err := b.importModule(abs)
-		if err != nil {
-			var ex *goja.Exception
-			if errors.As(err, &ex) {
-				panic(ex)
+// errScriptBudget is what importing a module fails with once the script
+// budget is spent.
+var errScriptBudget = errors.New("script budget exceeded")
+
+// installModuleLoader gives the VM this page's modules.
+func (b *binder) installModuleLoader() {
+	b.vm.SetModuleHost(jsvm.ModuleHost{
+		Resolve: func(referrer, spec string) (string, bool) {
+			// A script that has no address of its own, an inline one or one
+			// a host evaluates, imports as the page does.
+			if !strings.HasPrefix(referrer, "http://") && !strings.HasPrefix(referrer, "https://") {
+				referrer = b.opt.PageURL
 			}
-			// The budget ran out in the module: the script that imported
-			// it is to stop too, whatever it does with this exception.
-			b.passInterrupt(err)
-			panic(b.vm.NewTypeError(fmt.Sprintf("Failed to import %s: %v", abs, err)))
-		}
-		return exports
-	}
+			return b.resolveModule(referrer, spec)
+		},
+		Load: func(abs string) (string, error) {
+			if b.expired() {
+				return "", errScriptBudget
+			}
+			src := b.moduleSource(b.opt.Ctx, abs)
+			return src.code, src.err
+		},
+	})
 }
 
-// importModule gives the exports of the module at abs, fetching, rewriting
-// and evaluating it if this is its first import. A module that is being
-// evaluated, further up the stack, gives its exports as far as they are:
-// that is how a cycle of imports ends.
-func (b *binder) importModule(abs string) (goja.Value, error) {
-	if rec := b.moduleMap[abs]; rec != nil {
-		if rec.err != nil {
-			return nil, rec.err
-		}
-		return rec.module.Get("exports"), nil
-	}
-	if b.moduleMap == nil {
-		b.moduleMap = map[string]*moduleRecord{}
-	}
-	rec := &moduleRecord{}
-	b.moduleMap[abs] = rec
+// importModule evaluates the module at abs and what it imports, if this is
+// its first import. A module that waits at a top-level await has not failed.
+func (b *binder) importModule(abs string) error {
 	if b.expired() {
-		rec.err = errors.New("script budget exceeded")
-		return nil, rec.err
+		return errScriptBudget
 	}
-	src := b.moduleSource(b.opt.Ctx, abs)
-	if src.err != nil {
-		rec.err = src.err
-		return nil, rec.err
-	}
-	rec.module = b.vm.NewObject()
-	rec.err = b.evaluateModule(abs, src.code, rec.module)
-	if rec.err != nil {
-		return nil, rec.err
-	}
-	return rec.module.Get("exports"), nil
+	return b.vm.ImportModule(abs)
 }
 
-// evaluateModule runs a rewritten module, whose address is abs, with module
-// as its module object.
-func (b *binder) evaluateModule(abs, code string, module *goja.Object) error {
-	prog, err := compileScript(abs, code)
-	if err != nil {
-		return err
-	}
-	fnVal, err := b.vm.RunProgram(prog)
-	if err != nil {
-		return err
-	}
-	fn, ok := goja.AssertFunction(fnVal)
-	if !ok {
-		return errors.New("internal: a rewritten module is not a function")
-	}
-	exports := b.vm.NewObject()
-	if err := module.Set("exports", exports); err != nil {
-		return err
-	}
-	_, err = fn(goja.Undefined(), module, exports, b.vm.ToValue(b.makeRequireFn(abs)))
-	return err
-}
-
-// moduleSource fetches and rewrites the module at abs, once. It is safe to
+// moduleSource fetches the module at abs, once. It is safe to
 // call from several goroutines.
 func (b *binder) moduleSource(ctx context.Context, abs string) *moduleSource {
 	s := &b.moduleSources
@@ -215,37 +145,9 @@ func (b *binder) moduleSource(ctx context.Context, abs string) *moduleSource {
 			return
 		}
 		src.imports = staticImports(text)
-		src.code, src.err = rewriteModule(abs, text)
+		src.code = text
 	})
 	return src
-}
-
-// rewriteModule turns a module's source into a CommonJS function
-// expression of (module, exports, require). Its static imports become
-// require() calls ahead of its own code, its import() calls become
-// require() calls behind a promise, its exports become getters on
-// module.exports, so that they stay live, and import.meta.url becomes its
-// address. Syntax newer than goja has is lowered on the way.
-func rewriteModule(abs, src string) (string, error) {
-	res := api.Transform(src, api.TransformOptions{
-		Loader:        api.LoaderJS,
-		Format:        api.FormatCommonJS,
-		Target:        api.ES2017,
-		Sourcefile:    abs,
-		LogLevel:      api.LogLevelSilent,
-		Sourcemap:     api.SourceMapNone,
-		LegalComments: api.LegalCommentsNone,
-		Supported:     map[string]bool{"dynamic-import": false},
-		Define:        map[string]string{"import.meta.url": strconv.Quote(abs)},
-	})
-	if len(res.Errors) > 0 {
-		msg := res.Errors[0]
-		if msg.Location != nil {
-			return "", fmt.Errorf("%s:%d:%d: %s", abs, msg.Location.Line, msg.Location.Column, msg.Text)
-		}
-		return "", fmt.Errorf("%s: %s", abs, msg.Text)
-	}
-	return "(function(module, exports, require){" + string(res.Code) + "\n})", nil
 }
 
 // staticImportRe finds the specifiers of import and export declarations.
@@ -271,7 +173,7 @@ func staticImports(src string) []string {
 	return out
 }
 
-// prefetchModules fetches and rewrites the modules at roots and everything
+// prefetchModules fetches the modules at roots and everything
 // they import statically, several at a time, so that evaluating them finds
 // their sources ready. It gives up when its time is spent; nothing depends
 // on it but speed.
@@ -511,7 +413,8 @@ func (b *binder) runModuleScripts(res *Result) {
 		}
 		err := b.runModuleScript(s)
 		if s.src != "" {
-			if src := b.moduleSources.get(s.src); err != nil && src != nil && src.err != nil {
+			var syntax *jsvm.CompilerSyntaxError
+			if src := b.moduleSources.get(s.src); err != nil && (src != nil && src.err != nil || errors.As(err, &syntax)) {
 				// The module, or its text, could not be had: the element
 				// hears of it, as when a classic script cannot be fetched.
 				b.logf("module %s: %v", name, err)
@@ -542,8 +445,7 @@ func (b *binder) runModuleScript(s moduleScript) (err error) {
 	if s.src == "" {
 		return b.runInlineModule(s.inline)
 	}
-	_, err = b.importModule(s.src)
-	return err
+	return b.importModule(s.src)
 }
 
 // get returns what is known of the module at abs, or nil.
@@ -556,11 +458,7 @@ func (s *moduleSources) get(abs string) *moduleSource {
 // runInlineModule evaluates the text of an inline module script. Its
 // address is the page's: that is what its imports resolve against.
 func (b *binder) runInlineModule(text string) error {
-	code, err := rewriteModule(b.opt.PageURL, text)
-	if err != nil {
-		return err
-	}
-	return b.evaluateModule(b.opt.PageURL, code, b.vm.NewObject())
+	return b.vm.RunModule(b.opt.PageURL, text)
 }
 
 // hasPendingModuleScripts reports whether the document holds a module

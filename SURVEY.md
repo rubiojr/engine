@@ -46,6 +46,10 @@ but reuse the same permissive building blocks it wisely chose.
   (2026-08): shipped.** goja is now a direct dependency; the `js` package binds it
   to a real DOM with `fetch()`/XHR and laid-out-geometry read-back, and a
   settle-then-render loop reflects script-driven DOM mutations in the output.
+  **Status (2026-12): replaced** by `github.com/hajimehoshi/ekuma` — pure-Go,
+  **no cgo**, **0BSD**, ES2026 with native modules and top-level await — behind
+  `internal/jsvm`. Young, and its API is not stable yet: it is pinned to a
+  commit.
 
 ## Supporting libraries (all permissive, all pure-Go)
 
@@ -57,6 +61,7 @@ but reuse the same permissive building blocks it wisely chose.
 | `vanng822/css` | MIT | simple CSS stylesheet AST | none |
 | `go-shiori/go-readability` | MIT | main-content/metadata extraction | none |
 | `dop251/goja` | MIT | ES5.1+ES6 JS engine | none |
+| `hajimehoshi/ekuma` | 0BSD | ES2026 JS engine (replaced goja, 2026-12) | none |
 
 No GPL/LGPL/MPL anywhere — every candidate is BSD-2/BSD-3/MIT, all compatible
 with our BSD-3-Clause with standard attribution only.
@@ -88,7 +93,7 @@ Notes discovered during API inspection:
 
 **Reuse:** HTTP (go-browserhttp), HTML parse (x/net/html), text measure+raster
 (go-opentype + fonts), backgrounds (go-widgets/painter), image decode/resize
-(go-images), JavaScript (goja — now shipped), SVG rasterisation (oksvg +
+(go-images), JavaScript (goja, since replaced by ekuma — shipped), SVG rasterisation (oksvg +
 rasterx — now shipped).
 
 **Build (clean-room, because prior art can't give it to us):**

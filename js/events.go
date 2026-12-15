@@ -4,7 +4,7 @@
 package js
 
 import (
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 	"strconv"
@@ -19,7 +19,7 @@ import (
 // cannot matter yet), passive is a no-op in a synchronous non-scrolling
 // engine, and signal would need AbortController support this engine lacks.
 type eventListenerEntry struct {
-	handler goja.Value
+	handler jsvm.Value
 	once    bool
 }
 
@@ -27,8 +27,8 @@ type eventListenerEntry struct {
 // registrations, matching the DOM). once marks a listener that removes
 // itself after its first invocation (the addEventListener options' own
 // `once` flag).
-func (b *binder) addListener(n *dom.Node, typ string, handler goja.Value, once bool) {
-	if handler == nil || goja.IsUndefined(handler) || goja.IsNull(handler) {
+func (b *binder) addListener(n *dom.Node, typ string, handler jsvm.Value, once bool) {
+	if handler == nil || jsvm.IsUndefined(handler) || jsvm.IsNull(handler) {
 		return
 	}
 	if b.listeners[n] == nil {
@@ -49,28 +49,28 @@ func (b *binder) addListener(n *dom.Node, typ string, handler goja.Value, once b
 // addEventListener would — dispatch needs no separate code path for onX
 // handlers versus addEventListener ones. A non-function value (including
 // null/undefined, the standard way script clears a handler) only removes.
-func (b *binder) setOnHandler(n *dom.Node, typ string, v goja.Value) {
+func (b *binder) setOnHandler(n *dom.Node, typ string, v jsvm.Value) {
 	if m := b.onHandlers[n]; m != nil {
 		if old, ok := m[typ]; ok {
 			b.removeListener(n, typ, old)
 			delete(m, typ)
 		}
 	}
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return
 	}
-	if _, ok := goja.AssertFunction(v); !ok {
+	if _, ok := jsvm.AssertFunction(v); !ok {
 		return
 	}
 	b.addListener(n, typ, v, false)
 	if b.onHandlers[n] == nil {
-		b.onHandlers[n] = map[string]goja.Value{}
+		b.onHandlers[n] = map[string]jsvm.Value{}
 	}
 	b.onHandlers[n][typ] = v
 }
 
 // onHandler returns the current onX handler for (n, typ), or nil.
-func (b *binder) onHandler(n *dom.Node, typ string) goja.Value {
+func (b *binder) onHandler(n *dom.Node, typ string) jsvm.Value {
 	if m := b.onHandlers[n]; m != nil {
 		return m[typ]
 	}
@@ -78,7 +78,7 @@ func (b *binder) onHandler(n *dom.Node, typ string) goja.Value {
 }
 
 // removeListener unregisters a previously added handler.
-func (b *binder) removeListener(n *dom.Node, typ string, handler goja.Value) {
+func (b *binder) removeListener(n *dom.Node, typ string, handler jsvm.Value) {
 	m := b.listeners[n]
 	if m == nil {
 		return
@@ -104,8 +104,8 @@ func (b *binder) removeListener(n *dom.Node, typ string, handler goja.Value) {
 // Scope: does not continue past the document root to a window-level
 // listener (window has no place in n's Parent chain) — document-level
 // delegation, the common real-world case, works; window-level does not yet.
-func (b *binder) dispatch(n *dom.Node, typ string, event goja.Value) {
-	obj, _ := event.(*goja.Object)
+func (b *binder) dispatch(n *dom.Node, typ string, event jsvm.Value) {
+	obj, _ := event.(*jsvm.Object)
 	// stopped halts moving to an ancestor; stoppedImmediate ALSO halts the
 	// remaining listeners on the CURRENT node — the real distinction between
 	// stopPropagation (later listeners on this same node still run) and
@@ -114,10 +114,10 @@ func (b *binder) dispatch(n *dom.Node, typ string, event goja.Value) {
 	bubbles := false
 	if obj != nil {
 		obj.Set("target", b.wrap(n))
-		obj.Set("stopPropagation", func(goja.FunctionCall) goja.Value { stopped = true; return goja.Undefined() })
-		obj.Set("stopImmediatePropagation", func(goja.FunctionCall) goja.Value {
+		obj.Set("stopPropagation", func(jsvm.FunctionCall) jsvm.Value { stopped = true; return jsvm.Undefined() })
+		obj.Set("stopImmediatePropagation", func(jsvm.FunctionCall) jsvm.Value {
 			stopped, stoppedImmediate = true, true
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
 		if bv := obj.Get("bubbles"); bv != nil {
 			bubbles = bv.ToBoolean()
@@ -160,12 +160,12 @@ func (b *binder) dispatch(n *dom.Node, typ string, event goja.Value) {
 
 // handlerFunc resolves an EventListener value to a callable: a function, or an
 // object exposing handleEvent.
-func (b *binder) handlerFunc(h goja.Value) goja.Callable {
-	if fn, ok := goja.AssertFunction(h); ok {
+func (b *binder) handlerFunc(h jsvm.Value) jsvm.Callable {
+	if fn, ok := jsvm.AssertFunction(h); ok {
 		return fn
 	}
-	if obj, ok := h.(*goja.Object); ok {
-		if fn, ok := goja.AssertFunction(obj.Get("handleEvent")); ok {
+	if obj, ok := h.(*jsvm.Object); ok {
+		if fn, ok := jsvm.AssertFunction(obj.Get("handleEvent")); ok {
 			return fn
 		}
 	}
@@ -175,8 +175,8 @@ func (b *binder) handlerFunc(h goja.Value) goja.Callable {
 // newEvent builds a minimal Event object of the given type, stamped with
 // Event.prototype (when the interface hierarchy is installed) so dispatched
 // events are `instanceof Event`.
-func (b *binder) newEvent(typ string) *goja.Object {
-	var o *goja.Object
+func (b *binder) newEvent(typ string) *jsvm.Object {
+	var o *jsvm.Object
 	if b.protos != nil && b.protos["Event"] != nil {
 		o = b.vm.CreateObject(b.protos["Event"])
 	} else {
@@ -186,25 +186,25 @@ func (b *binder) newEvent(typ string) *goja.Object {
 	o.Set("bubbles", false)
 	o.Set("cancelable", false)
 	o.Set("defaultPrevented", false)
-	o.Set("target", goja.Null())
-	o.Set("currentTarget", goja.Null())
+	o.Set("target", jsvm.Null())
+	o.Set("currentTarget", jsvm.Null())
 	o.Set("timeStamp", 0)
 	o.Set("isTrusted", false)
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
-	o.Set("preventDefault", func(goja.FunctionCall) goja.Value {
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
+	o.Set("preventDefault", func(jsvm.FunctionCall) jsvm.Value {
 		o.Set("defaultPrevented", true)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	o.Set("stopPropagation", noop)
 	o.Set("stopImmediatePropagation", noop)
-	o.Set("composedPath", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
+	o.Set("composedPath", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
 	return o
 }
 
 // eventType extracts the type of a dispatched event value.
-func eventType(v goja.Value) string {
-	if obj, ok := v.(*goja.Object); ok {
-		if t := obj.Get("type"); t != nil && !goja.IsUndefined(t) {
+func eventType(v jsvm.Value) string {
+	if obj, ok := v.(*jsvm.Object); ok {
+		if t := obj.Get("type"); t != nil && !jsvm.IsUndefined(t) {
 			return t.String()
 		}
 	}
@@ -218,14 +218,14 @@ func eventType(v goja.Value) string {
 // expects: the observer classes, URL and Image. The DOM/BOM interface hierarchy
 // (Event/CustomEvent, Node, HTMLElement, DOMException, …) is installed separately
 // by installInterfaces, which makes those properly subclassable.
-func (b *binder) installConstructors(g *goja.Object) {
-	observer := func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) installConstructors(g *jsvm.Object) {
+	observer := func(call jsvm.ConstructorCall) *jsvm.Object {
 		o := b.vm.NewObject()
-		noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+		noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 		o.Set("observe", noop)
 		o.Set("unobserve", noop)
 		o.Set("disconnect", noop)
-		o.Set("takeRecords", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
+		o.Set("takeRecords", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
 		return o
 	}
 	// MutationObserver is real (see installMutationObserver); the other three
@@ -242,10 +242,10 @@ func (b *binder) installConstructors(g *goja.Object) {
 	// how scripts have added images since before createElement was common.
 	// A bare object here took the properties and then failed to be
 	// appended, so the image never reached the document.
-	g.Set("Image", func(call goja.ConstructorCall) *goja.Object {
+	g.Set("Image", func(call jsvm.ConstructorCall) *jsvm.Object {
 		img := dom.NewElement("img")
 		for i, name := range []string{"width", "height"} {
-			if arg := call.Argument(i); !goja.IsUndefined(arg) {
+			if arg := call.Argument(i); !jsvm.IsUndefined(arg) {
 				img.SetAttr(name, strconv.FormatInt(arg.ToInteger(), 10))
 			}
 		}
@@ -254,15 +254,15 @@ func (b *binder) installConstructors(g *goja.Object) {
 }
 
 // applyEventInit copies the bubbles/cancelable flags from an EventInit dict.
-func applyEventInit(ev *goja.Object, init goja.Value) {
-	obj, ok := init.(*goja.Object)
+func applyEventInit(ev *jsvm.Object, init jsvm.Value) {
+	obj, ok := init.(*jsvm.Object)
 	if !ok {
 		return
 	}
-	if v := obj.Get("bubbles"); v != nil && !goja.IsUndefined(v) {
+	if v := obj.Get("bubbles"); v != nil && !jsvm.IsUndefined(v) {
 		ev.Set("bubbles", v.ToBoolean())
 	}
-	if v := obj.Get("cancelable"); v != nil && !goja.IsUndefined(v) {
+	if v := obj.Get("cancelable"); v != nil && !jsvm.IsUndefined(v) {
 		ev.Set("cancelable", v.ToBoolean())
 	}
 }

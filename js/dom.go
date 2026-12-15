@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
@@ -28,23 +28,23 @@ import (
 const maxDOMWalkDepth = 512
 
 // accessor defines a JS accessor property on o. A nil set makes it read-only.
-func (b *binder) accessor(o *goja.Object, name string, get func() goja.Value, set func(goja.Value)) {
-	getter := b.vm.ToValue(func(goja.FunctionCall) goja.Value { return get() })
-	var setter goja.Value
+func (b *binder) accessor(o *jsvm.Object, name string, get func() jsvm.Value, set func(jsvm.Value)) {
+	getter := b.vm.ToValue(func(jsvm.FunctionCall) jsvm.Value { return get() })
+	var setter jsvm.Value
 	if set != nil {
-		setter = b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		setter = b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 			set(call.Argument(0))
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
 	}
-	_ = o.DefineAccessorProperty(name, getter, setter, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	_ = o.DefineAccessorProperty(name, getter, setter, jsvm.FlagTrue, jsvm.FlagTrue)
 }
 
 // wrap returns the cached JS object for a DOM node, creating it on first use so
 // node identity is preserved (el === el). Nil maps to JS null.
-func (b *binder) wrap(n *dom.Node) goja.Value {
+func (b *binder) wrap(n *dom.Node) jsvm.Value {
 	if n == nil {
-		return goja.Null()
+		return jsvm.Null()
 	}
 	if o, ok := b.cache[n]; ok {
 		return o
@@ -70,7 +70,7 @@ func (b *binder) wrap(n *dom.Node) goja.Value {
 }
 
 // wrapList builds a JS array of wrapped nodes (a NodeList/HTMLCollection stand-in).
-func (b *binder) wrapList(nodes []*dom.Node) goja.Value {
+func (b *binder) wrapList(nodes []*dom.Node) jsvm.Value {
 	vals := make([]interface{}, len(nodes))
 	for i, n := range nodes {
 		vals[i] = b.wrap(n)
@@ -79,31 +79,31 @@ func (b *binder) wrapList(nodes []*dom.Node) goja.Value {
 }
 
 // defineText populates a Text node wrapper.
-func (b *binder) defineText(o *goja.Object, n *dom.Node) {
-	b.accessor(o, "nodeType", func() goja.Value { return b.vm.ToValue(3) }, nil)
-	b.accessor(o, "nodeName", func() goja.Value { return b.vm.ToValue("#text") }, nil)
+func (b *binder) defineText(o *jsvm.Object, n *dom.Node) {
+	b.accessor(o, "nodeType", func() jsvm.Value { return b.vm.ToValue(3) }, nil)
+	b.accessor(o, "nodeName", func() jsvm.Value { return b.vm.ToValue("#text") }, nil)
 	b.accessor(o, "textContent",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "nodeValue",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "data",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
-	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
-	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
-	b.accessor(o, "nextSibling", func() goja.Value { return b.wrap(nextSibling(n)) }, nil)
-	b.accessor(o, "previousSibling", func() goja.Value { return b.wrap(prevSibling(n)) }, nil)
-	b.accessor(o, "ownerDocument", func() goja.Value { return b.documentValue() }, nil)
-	o.Set("getRootNode", func(call goja.FunctionCall) goja.Value {
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
+	b.accessor(o, "parentNode", func() jsvm.Value { return b.parentValue(n) }, nil)
+	b.accessor(o, "parentElement", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "nextSibling", func() jsvm.Value { return b.wrap(nextSibling(n)) }, nil)
+	b.accessor(o, "previousSibling", func() jsvm.Value { return b.wrap(prevSibling(n)) }, nil)
+	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
+	o.Set("getRootNode", func(call jsvm.FunctionCall) jsvm.Value {
 		composed := false
-		if opts, ok := call.Argument(0).(*goja.Object); ok {
+		if opts, ok := call.Argument(0).(*jsvm.Object); ok {
 			composed = optBool(opts, "composed")
 		}
 		return b.wrap(getRootNode(n, composed))
 	})
-	o.Set("compareDocumentPosition", func(call goja.FunctionCall) goja.Value {
+	o.Set("compareDocumentPosition", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(compareDocumentPosition(n, b.node(call.Argument(0))))
 	})
 }
@@ -114,89 +114,89 @@ func (b *binder) defineText(o *goja.Object, n *dom.Node) {
 // canonical CharacterData property; `.textContent`/`.nodeValue` are aliases
 // real code (React's own hydration walk among them) reads or writes
 // interchangeably with `.data` on a comment node.
-func (b *binder) defineComment(o *goja.Object, n *dom.Node) {
-	b.accessor(o, "nodeType", func() goja.Value { return b.vm.ToValue(8) }, nil)
-	b.accessor(o, "nodeName", func() goja.Value { return b.vm.ToValue("#comment") }, nil)
+func (b *binder) defineComment(o *jsvm.Object, n *dom.Node) {
+	b.accessor(o, "nodeType", func() jsvm.Value { return b.vm.ToValue(8) }, nil)
+	b.accessor(o, "nodeName", func() jsvm.Value { return b.vm.ToValue("#comment") }, nil)
 	b.accessor(o, "data",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "textContent",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "nodeValue",
-		func() goja.Value { return b.vm.ToValue(n.Text) },
-		func(v goja.Value) { n.Text = v.String() })
-	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
-	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
-	b.accessor(o, "nextSibling", func() goja.Value { return b.wrap(nextSibling(n)) }, nil)
-	b.accessor(o, "previousSibling", func() goja.Value { return b.wrap(prevSibling(n)) }, nil)
-	b.accessor(o, "ownerDocument", func() goja.Value { return b.documentValue() }, nil)
-	o.Set("getRootNode", func(call goja.FunctionCall) goja.Value {
+		func() jsvm.Value { return b.vm.ToValue(n.Text) },
+		func(v jsvm.Value) { n.Text = v.String() })
+	b.accessor(o, "parentNode", func() jsvm.Value { return b.parentValue(n) }, nil)
+	b.accessor(o, "parentElement", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "nextSibling", func() jsvm.Value { return b.wrap(nextSibling(n)) }, nil)
+	b.accessor(o, "previousSibling", func() jsvm.Value { return b.wrap(prevSibling(n)) }, nil)
+	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
+	o.Set("getRootNode", func(call jsvm.FunctionCall) jsvm.Value {
 		composed := false
-		if opts, ok := call.Argument(0).(*goja.Object); ok {
+		if opts, ok := call.Argument(0).(*jsvm.Object); ok {
 			composed = optBool(opts, "composed")
 		}
 		return b.wrap(getRootNode(n, composed))
 	})
-	o.Set("compareDocumentPosition", func(call goja.FunctionCall) goja.Value {
+	o.Set("compareDocumentPosition", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(compareDocumentPosition(n, b.node(call.Argument(0))))
 	})
-	o.Set("remove", func(goja.FunctionCall) goja.Value {
+	o.Set("remove", func(jsvm.FunctionCall) jsvm.Value {
 		if n.Parent != nil {
 			dom.RemoveChild(n.Parent, n)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 }
 
 // documentValue returns the JS document object (the wrapper for the root node),
 // the value of every node's ownerDocument. React reads node.ownerDocument to key
 // its event system, so this must be a real object, never undefined.
-func (b *binder) documentValue() goja.Value {
+func (b *binder) documentValue() jsvm.Value {
 	if d, ok := b.cache[b.root]; ok {
 		return d
 	}
-	return goja.Null()
+	return jsvm.Null()
 }
 
 // defineElement populates an Element node wrapper with the supported surface.
-func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
-	b.accessor(o, "nodeType", func() goja.Value { return b.vm.ToValue(1) }, nil)
-	b.accessor(o, "tagName", func() goja.Value { return b.vm.ToValue(strings.ToUpper(n.Tag)) }, nil)
-	b.accessor(o, "nodeName", func() goja.Value { return b.vm.ToValue(strings.ToUpper(n.Tag)) }, nil)
-	b.accessor(o, "localName", func() goja.Value { return b.vm.ToValue(n.Tag) }, nil)
+func (b *binder) defineElement(o *jsvm.Object, n *dom.Node) {
+	b.accessor(o, "nodeType", func() jsvm.Value { return b.vm.ToValue(1) }, nil)
+	b.accessor(o, "tagName", func() jsvm.Value { return b.vm.ToValue(strings.ToUpper(n.Tag)) }, nil)
+	b.accessor(o, "nodeName", func() jsvm.Value { return b.vm.ToValue(strings.ToUpper(n.Tag)) }, nil)
+	b.accessor(o, "localName", func() jsvm.Value { return b.vm.ToValue(n.Tag) }, nil)
 
 	b.accessor(o, "id",
-		func() goja.Value { return b.vm.ToValue(n.ID()) },
-		func(v goja.Value) { b.setAttr(n, "id", v.String()) })
+		func() jsvm.Value { return b.vm.ToValue(n.ID()) },
+		func(v jsvm.Value) { b.setAttr(n, "id", v.String()) })
 	b.accessor(o, "className",
-		func() goja.Value { c, _ := n.Attribute("class"); return b.vm.ToValue(c) },
-		func(v goja.Value) { b.setAttr(n, "class", v.String()) })
-	b.accessor(o, "classList", func() goja.Value { return b.newClassList(n) }, nil)
+		func() jsvm.Value { c, _ := n.Attribute("class"); return b.vm.ToValue(c) },
+		func(v jsvm.Value) { b.setAttr(n, "class", v.String()) })
+	b.accessor(o, "classList", func() jsvm.Value { return b.newClassList(n) }, nil)
 
-	b.accessor(o, "style", func() goja.Value {
+	b.accessor(o, "style", func() jsvm.Value {
 		return b.vm.NewDynamicObject(&styleDynObj{b: b, n: n})
 	}, nil)
 
 	b.accessor(o, "textContent",
-		func() goja.Value { return b.vm.ToValue(dom.TextContent(n)) },
-		func(v goja.Value) { b.setTextContent(n, v.String()) })
+		func() jsvm.Value { return b.vm.ToValue(dom.TextContent(n)) },
+		func(v jsvm.Value) { b.setTextContent(n, v.String()) })
 	b.accessor(o, "innerText",
-		func() goja.Value { return b.vm.ToValue(dom.TextContent(n)) },
-		func(v goja.Value) { b.setTextContent(n, v.String()) })
+		func() jsvm.Value { return b.vm.ToValue(dom.TextContent(n)) },
+		func(v jsvm.Value) { b.setTextContent(n, v.String()) })
 	b.accessor(o, "innerHTML",
-		func() goja.Value { return b.vm.ToValue(dom.InnerHTML(n)) },
-		func(v goja.Value) {
+		func() jsvm.Value { return b.vm.ToValue(dom.InnerHTML(n)) },
+		func(v jsvm.Value) {
 			if err := b.setInnerHTML(n, v.String()); err != nil {
 				b.logf("innerHTML: %v", err)
 			}
 		})
-	b.accessor(o, "outerHTML", func() goja.Value { return b.vm.ToValue(dom.OuterHTML(n)) }, nil)
+	b.accessor(o, "outerHTML", func() jsvm.Value { return b.vm.ToValue(dom.OuterHTML(n)) }, nil)
 
 	// content is real only on a <template> (see dom.Node.Content's doc
 	// comment) — every other element has no such property, matching spec.
 	if n.Tag == "template" {
-		b.accessor(o, "content", func() goja.Value { return b.wrap(n.Content) }, nil)
+		b.accessor(o, "content", func() jsvm.Value { return b.wrap(n.Content) }, nil)
 	}
 
 	// requestSubmit()/submit() (HTML Standard §4.10.21.3, round 192,
@@ -231,7 +231,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// sheet: the CSSStyleSheet a script puts rules in through, over the
 	// element's own text (see stylesheet.go).
 	if n.Tag == "style" {
-		b.accessor(o, "sheet", func() goja.Value { return b.styleSheetFor(n) }, nil)
+		b.accessor(o, "sheet", func() jsvm.Value { return b.styleSheetFor(n) }, nil)
 	}
 
 	if n.Tag == "iframe" {
@@ -239,16 +239,16 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	}
 
 	if n.Tag == "form" {
-		o.Set("requestSubmit", func(call goja.FunctionCall) goja.Value {
+		o.Set("requestSubmit", func(call jsvm.FunctionCall) jsvm.Value {
 			ev := b.newEvent("submit")
 			ev.Set("bubbles", true)
 			ev.Set("cancelable", true)
 			ev.Set("submitter", call.Argument(0))
 			b.dispatch(n, "submit", ev)
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
-		o.Set("submit", func(call goja.FunctionCall) goja.Value {
-			return goja.Undefined()
+		o.Set("submit", func(call jsvm.FunctionCall) jsvm.Value {
+			return jsvm.Undefined()
 		})
 	}
 
@@ -260,42 +260,42 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// host, returns the existing root rather than throwing — this codebase's
 	// established "present-but-inert beats absent-and-throwing" convention
 	// for a case with no confirmed real caller.
-	b.accessor(o, "shadowRoot", func() goja.Value { return b.wrapShadowRoot(n.Shadow) }, nil)
-	o.Set("attachShadow", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "shadowRoot", func() jsvm.Value { return b.wrapShadowRoot(n.Shadow) }, nil)
+	o.Set("attachShadow", func(call jsvm.FunctionCall) jsvm.Value {
 		if n.Shadow == nil {
 			n.Shadow = &dom.ShadowRoot{Host: n}
 		}
 		return b.wrapShadowRoot(n.Shadow)
 	})
 
-	b.accessor(o, "children", func() goja.Value { return b.wrapList(elementChildren(n)) }, nil)
-	b.accessor(o, "childNodes", func() goja.Value { return b.wrapList(n.Children) }, nil)
-	b.accessor(o, "childElementCount", func() goja.Value { return b.vm.ToValue(len(elementChildren(n))) }, nil)
-	b.accessor(o, "parentNode", func() goja.Value { return b.parentValue(n) }, nil)
-	b.accessor(o, "parentElement", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
-	b.accessor(o, "firstChild", func() goja.Value { return b.wrap(firstChild(n)) }, nil)
-	b.accessor(o, "lastChild", func() goja.Value { return b.wrap(lastChild(n)) }, nil)
-	b.accessor(o, "firstElementChild", func() goja.Value { return b.wrap(firstElementChild(n)) }, nil)
-	b.accessor(o, "lastElementChild", func() goja.Value { return b.wrap(lastElementChild(n)) }, nil)
-	b.accessor(o, "nextElementSibling", func() goja.Value { return b.wrap(nextElementSibling(n)) }, nil)
-	b.accessor(o, "previousElementSibling", func() goja.Value { return b.wrap(prevElementSibling(n)) }, nil)
-	b.accessor(o, "nextSibling", func() goja.Value { return b.wrap(nextSibling(n)) }, nil)
-	b.accessor(o, "previousSibling", func() goja.Value { return b.wrap(prevSibling(n)) }, nil)
-	b.accessor(o, "ownerDocument", func() goja.Value { return b.documentValue() }, nil)
-	o.Set("getRootNode", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "children", func() jsvm.Value { return b.wrapList(elementChildren(n)) }, nil)
+	b.accessor(o, "childNodes", func() jsvm.Value { return b.wrapList(n.Children) }, nil)
+	b.accessor(o, "childElementCount", func() jsvm.Value { return b.vm.ToValue(len(elementChildren(n))) }, nil)
+	b.accessor(o, "parentNode", func() jsvm.Value { return b.parentValue(n) }, nil)
+	b.accessor(o, "parentElement", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "firstChild", func() jsvm.Value { return b.wrap(firstChild(n)) }, nil)
+	b.accessor(o, "lastChild", func() jsvm.Value { return b.wrap(lastChild(n)) }, nil)
+	b.accessor(o, "firstElementChild", func() jsvm.Value { return b.wrap(firstElementChild(n)) }, nil)
+	b.accessor(o, "lastElementChild", func() jsvm.Value { return b.wrap(lastElementChild(n)) }, nil)
+	b.accessor(o, "nextElementSibling", func() jsvm.Value { return b.wrap(nextElementSibling(n)) }, nil)
+	b.accessor(o, "previousElementSibling", func() jsvm.Value { return b.wrap(prevElementSibling(n)) }, nil)
+	b.accessor(o, "nextSibling", func() jsvm.Value { return b.wrap(nextSibling(n)) }, nil)
+	b.accessor(o, "previousSibling", func() jsvm.Value { return b.wrap(prevSibling(n)) }, nil)
+	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
+	o.Set("getRootNode", func(call jsvm.FunctionCall) jsvm.Value {
 		composed := false
-		if opts, ok := call.Argument(0).(*goja.Object); ok {
+		if opts, ok := call.Argument(0).(*jsvm.Object); ok {
 			composed = optBool(opts, "composed")
 		}
 		return b.wrap(getRootNode(n, composed))
 	})
-	o.Set("compareDocumentPosition", func(call goja.FunctionCall) goja.Value {
+	o.Set("compareDocumentPosition", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(compareDocumentPosition(n, b.node(call.Argument(0))))
 	})
 
 	b.accessor(o, "hidden",
-		func() goja.Value { _, ok := n.Attribute("hidden"); return b.vm.ToValue(ok) },
-		func(v goja.Value) {
+		func() jsvm.Value { _, ok := n.Attribute("hidden"); return b.vm.ToValue(ok) },
+		func(v jsvm.Value) {
 			if v.ToBoolean() {
 				b.setAttr(n, "hidden", "")
 			} else {
@@ -314,44 +314,44 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// script at all, so it silently ran as an ordinary classic script instead
 	// of going through the ES-module bundling pipeline.
 	b.accessor(o, "type",
-		func() goja.Value { v, _ := n.Attribute("type"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "type", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("type"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "type", v.String()) })
 
 	// attributes: the element's attributes as a list of objects with a name
 	// and a value, in the order they were given, that also answers by name.
 	// It is the list as it is when asked for, not a live one.
-	b.accessor(o, "attributes", func() goja.Value { return b.attributeList(o, n) }, nil)
-	o.Set("getAttribute", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "attributes", func() jsvm.Value { return b.attributeList(o, n) }, nil)
+	o.Set("getAttribute", func(call jsvm.FunctionCall) jsvm.Value {
 		if v, ok := n.Attribute(strings.ToLower(call.Argument(0).String())); ok {
 			return b.vm.ToValue(v)
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("setAttribute", func(call goja.FunctionCall) goja.Value {
+	o.Set("setAttribute", func(call jsvm.FunctionCall) jsvm.Value {
 		b.setAttr(n, strings.ToLower(call.Argument(0).String()), call.Argument(1).String())
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeAttribute", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeAttribute", func(call jsvm.FunctionCall) jsvm.Value {
 		b.removeAttr(n, strings.ToLower(call.Argument(0).String()))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("hasAttribute", func(call goja.FunctionCall) goja.Value {
+	o.Set("hasAttribute", func(call jsvm.FunctionCall) jsvm.Value {
 		_, ok := n.Attribute(strings.ToLower(call.Argument(0).String()))
 		return b.vm.ToValue(ok)
 	})
-	o.Set("hasAttributes", func(call goja.FunctionCall) goja.Value {
+	o.Set("hasAttributes", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(len(n.Attr) > 0)
 	})
 	// getAttributeNames: the names come in the order the attributes were given (see
 	// dom.Node.AttrOrder), which is the order a browser returns them in.
-	o.Set("getAttributeNames", func(call goja.FunctionCall) goja.Value {
+	o.Set("getAttributeNames", func(call jsvm.FunctionCall) jsvm.Value {
 		names := n.AttrNames()
 		if names == nil {
 			names = []string{}
 		}
 		return b.vm.ToValue(names)
 	})
-	o.Set("toggleAttribute", func(call goja.FunctionCall) goja.Value {
+	o.Set("toggleAttribute", func(call jsvm.FunctionCall) jsvm.Value {
 		name := strings.ToLower(call.Argument(0).String())
 		if _, ok := n.Attribute(name); ok {
 			b.removeAttr(n, name)
@@ -361,49 +361,49 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		return b.vm.ToValue(true)
 	})
 
-	o.Set("appendChild", func(call goja.FunctionCall) goja.Value {
+	o.Set("appendChild", func(call jsvm.FunctionCall) jsvm.Value {
 		child := b.node(call.Argument(0))
 		b.appendChild(n, child)
 		b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		return b.wrap(child)
 	})
-	o.Set("append", func(call goja.FunctionCall) goja.Value {
+	o.Set("append", func(call jsvm.FunctionCall) jsvm.Value {
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
 			b.appendChild(n, child)
 			b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("prepend", func(call goja.FunctionCall) goja.Value {
+	o.Set("prepend", func(call jsvm.FunctionCall) jsvm.Value {
 		ref := firstChild(n)
 		for _, a := range call.Arguments {
 			child := b.coerceNode(a)
 			b.insertBefore(n, child, ref)
 			b.recordChildListMutation(n, []*dom.Node{child}, nil)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeChild", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeChild", func(call jsvm.FunctionCall) jsvm.Value {
 		child := b.node(call.Argument(0))
 		b.removeChild(n, child)
 		b.recordChildListMutation(n, nil, []*dom.Node{child})
 		return b.wrap(child)
 	})
-	o.Set("replaceChild", func(call goja.FunctionCall) goja.Value {
+	o.Set("replaceChild", func(call jsvm.FunctionCall) jsvm.Value {
 		neu, old := b.node(call.Argument(0)), b.node(call.Argument(1))
 		b.insertBefore(n, neu, old)
 		b.removeChild(n, old)
 		b.recordChildListMutation(n, []*dom.Node{neu}, []*dom.Node{old})
 		return b.wrap(old)
 	})
-	o.Set("insertBefore", func(call goja.FunctionCall) goja.Value {
+	o.Set("insertBefore", func(call jsvm.FunctionCall) jsvm.Value {
 		neu, ref := b.node(call.Argument(0)), b.node(call.Argument(1))
 		b.insertBefore(n, neu, ref)
 		b.recordChildListMutation(n, []*dom.Node{neu}, nil)
 		return b.wrap(neu)
 	})
-	o.Set("remove", func(goja.FunctionCall) goja.Value {
+	o.Set("remove", func(jsvm.FunctionCall) jsvm.Value {
 		if n.Parent != nil {
 			parent := n.Parent
 			b.removeChild(parent, n)
@@ -413,7 +413,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			sr.RemoveChild(n)
 			b.changed(c)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	// before/after/replaceWith/replaceChildren implement the DOM standard's
 	// ChildNode/ParentNode mixin convenience methods — entirely missing
@@ -426,9 +426,9 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// for, computed to give a stable anchor when a caller reuses an existing
 	// sibling reference as one of the arguments) — real-world usage
 	// overwhelmingly passes newly-created nodes or strings, never that.
-	o.Set("before", func(call goja.FunctionCall) goja.Value {
+	o.Set("before", func(call jsvm.FunctionCall) jsvm.Value {
 		if n.Parent == nil {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		parent := n.Parent
 		for _, a := range call.Arguments {
@@ -436,11 +436,11 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			b.insertBefore(parent, child, n)
 			b.recordChildListMutation(parent, []*dom.Node{child}, nil)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("after", func(call goja.FunctionCall) goja.Value {
+	o.Set("after", func(call jsvm.FunctionCall) jsvm.Value {
 		if n.Parent == nil {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		parent := n.Parent
 		ref := nextSibling(n)
@@ -449,11 +449,11 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			b.insertBefore(parent, child, ref)
 			b.recordChildListMutation(parent, []*dom.Node{child}, nil)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("replaceWith", func(call goja.FunctionCall) goja.Value {
+	o.Set("replaceWith", func(call jsvm.FunctionCall) jsvm.Value {
 		if n.Parent == nil {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		parent := n.Parent
 		for _, a := range call.Arguments {
@@ -463,9 +463,9 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		}
 		b.removeChild(parent, n)
 		b.recordChildListMutation(parent, nil, []*dom.Node{n})
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("replaceChildren", func(call goja.FunctionCall) goja.Value {
+	o.Set("replaceChildren", func(call jsvm.FunctionCall) jsvm.Value {
 		old := append([]*dom.Node(nil), n.Children...)
 		b.setTextContent(n, "")
 		var added []*dom.Node
@@ -475,9 +475,9 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			added = append(added, child)
 		}
 		b.recordChildListMutation(n, added, old)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("cloneNode", func(call goja.FunctionCall) goja.Value {
+	o.Set("cloneNode", func(call jsvm.FunctionCall) jsvm.Value {
 		deep := call.Argument(0).ToBoolean()
 		c := cloneNode(n, deep)
 		// The copy of a custom element is one too, unless what is copied is
@@ -488,48 +488,48 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		}
 		return b.wrap(c)
 	})
-	o.Set("contains", func(call goja.FunctionCall) goja.Value {
+	o.Set("contains", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(contains(n, b.node(call.Argument(0))))
 	})
-	o.Set("isEqualNode", func(call goja.FunctionCall) goja.Value {
+	o.Set("isEqualNode", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(isEqualNode(n, b.node(call.Argument(0)), 0))
 	})
-	o.Set("hasChildNodes", func(call goja.FunctionCall) goja.Value {
+	o.Set("hasChildNodes", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(len(n.Children) > 0)
 	})
 
-	o.Set("querySelector", func(call goja.FunctionCall) goja.Value {
+	o.Set("querySelector", func(call jsvm.FunctionCall) jsvm.Value {
 		if got := b.query(n, call.Argument(0).String(), true); len(got) > 0 {
 			return b.wrap(got[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	o.Set("querySelectorAll", func(call goja.FunctionCall) goja.Value {
+	o.Set("querySelectorAll", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(b.query(n, call.Argument(0).String(), false))
 	})
-	o.Set("getElementsByTagName", func(call goja.FunctionCall) goja.Value {
+	o.Set("getElementsByTagName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byTag(n, strings.ToLower(call.Argument(0).String())))
 	})
-	o.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
+	o.Set("getElementsByClassName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byClass(n, strings.Fields(call.Argument(0).String())))
 	})
-	o.Set("closest", func(call goja.FunctionCall) goja.Value {
+	o.Set("closest", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(b.closest(n, call.Argument(0).String()))
 	})
-	o.Set("matches", func(call goja.FunctionCall) goja.Value {
+	o.Set("matches", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(matchesSelector(n, call.Argument(0).String()))
 	})
 
-	o.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		opts, _ := call.Argument(2).(*goja.Object)
+	o.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
+		opts, _ := call.Argument(2).(*jsvm.Object)
 		b.addListener(n, call.Argument(0).String(), call.Argument(1), optBool(opts, "once"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		b.removeListener(n, call.Argument(0).String(), call.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("dispatchEvent", func(call goja.FunctionCall) goja.Value {
+	o.Set("dispatchEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		b.dispatch(n, eventType(call.Argument(0)), call.Argument(0))
 		return b.vm.ToValue(true)
 	})
@@ -543,11 +543,11 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// all, so webpack's chunk-loading promise never settled and eventually
 	// reported "ChunkLoadError: ... failed" via ITS OWN timeout fallback.
 	b.accessor(o, "onload",
-		func() goja.Value { return orUndefined(b.onHandler(n, "load")) },
-		func(v goja.Value) { b.setOnHandler(n, "load", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(n, "load")) },
+		func(v jsvm.Value) { b.setOnHandler(n, "load", v) })
 	b.accessor(o, "onerror",
-		func() goja.Value { return orUndefined(b.onHandler(n, "error")) },
-		func(v goja.Value) { b.setOnHandler(n, "error", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(n, "error")) },
+		func(v jsvm.Value) { b.setOnHandler(n, "error", v) })
 	// onclick/onsubmit: the two GlobalEventHandlers IDL attributes actually
 	// found live in this session's own corpus, out of the full ~60-member
 	// mixin (HTML Standard §8.1.7.2) — deliberately not wiring the rest
@@ -556,32 +556,32 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// tree-nav sidebar round 130 already fixed tabIndex for); caniuse.com's
 	// own bundle.js sets `searchForm.onsubmit = function(e){e.preventDefault()}`.
 	b.accessor(o, "onclick",
-		func() goja.Value { return orUndefined(b.onHandler(n, "click")) },
-		func(v goja.Value) { b.setOnHandler(n, "click", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(n, "click")) },
+		func(v jsvm.Value) { b.setOnHandler(n, "click", v) })
 	b.accessor(o, "onsubmit",
-		func() goja.Value { return orUndefined(b.onHandler(n, "submit")) },
-		func(v goja.Value) { b.setOnHandler(n, "submit", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(n, "submit")) },
+		func(v jsvm.Value) { b.setOnHandler(n, "submit", v) })
 
 	// Layout/geometry: backed by the real laid-out box tree when a Metrics source
 	// is installed (the engine's settle loop), else zeros (the legacy no-layout
 	// path). This is what mw.loader / responsive scripts read to decide layout.
-	o.Set("getBoundingClientRect", func(goja.FunctionCall) goja.Value { return b.boundingRect(n) })
-	o.Set("getClientRects", func(goja.FunctionCall) goja.Value {
+	o.Set("getBoundingClientRect", func(jsvm.FunctionCall) jsvm.Value { return b.boundingRect(n) })
+	o.Set("getClientRects", func(jsvm.FunctionCall) jsvm.Value {
 		if _, _, _, _, ok := b.rectOf(n); ok {
 			return b.vm.NewArray(b.boundingRect(n))
 		}
 		return b.vm.NewArray()
 	})
-	o.Set("focus", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("blur", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("click", func(goja.FunctionCall) goja.Value {
+	o.Set("focus", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("blur", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("click", func(jsvm.FunctionCall) jsvm.Value {
 		b.dispatch(n, "click", b.newEvent("click"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("scrollIntoView", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	o.Set("insertAdjacentHTML", func(call goja.FunctionCall) goja.Value {
+	o.Set("scrollIntoView", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	o.Set("insertAdjacentHTML", func(call jsvm.FunctionCall) jsvm.Value {
 		b.insertAdjacentHTML(n, strings.ToLower(call.Argument(0).String()), call.Argument(1).String())
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	// insertAdjacentElement/insertAdjacentText were entirely missing —
 	// insertAdjacentHTML was the only one of the DOM standard's three
@@ -590,30 +590,30 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// inserting anything. Both funnel through the same "insert adjacent"
 	// algorithm (§4.9) insertAdjacentHTML's own per-position switch already
 	// hand-implements for its parsed-fragment case.
-	o.Set("insertAdjacentElement", func(call goja.FunctionCall) goja.Value {
+	o.Set("insertAdjacentElement", func(call jsvm.FunctionCall) jsvm.Value {
 		el := b.node(call.Argument(1))
 		if el == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.wrap(b.insertAdjacent(n, strings.ToLower(call.Argument(0).String()), el))
 	})
-	o.Set("insertAdjacentText", func(call goja.FunctionCall) goja.Value {
+	o.Set("insertAdjacentText", func(call jsvm.FunctionCall) jsvm.Value {
 		b.insertAdjacent(n, strings.ToLower(call.Argument(0).String()), dom.NewText(call.Argument(1).String()))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	b.accessor(o, "offsetWidth", func() goja.Value { return b.vm.ToValue(b.borderW(n)) }, nil)
-	b.accessor(o, "offsetHeight", func() goja.Value { return b.vm.ToValue(b.borderH(n)) }, nil)
-	b.accessor(o, "clientWidth", func() goja.Value { w, _ := b.clientSize(n); return b.vm.ToValue(w) }, nil)
-	b.accessor(o, "clientHeight", func() goja.Value { _, h := b.clientSize(n); return b.vm.ToValue(h) }, nil)
-	b.accessor(o, "scrollWidth", func() goja.Value { w, _ := b.scrollSize(n); return b.vm.ToValue(w) }, nil)
-	b.accessor(o, "scrollHeight", func() goja.Value { _, h := b.scrollSize(n); return b.vm.ToValue(h) }, nil)
-	b.accessor(o, "offsetTop", func() goja.Value { return b.vm.ToValue(b.offsetTop(n)) }, nil)
-	b.accessor(o, "offsetLeft", func() goja.Value { return b.vm.ToValue(b.offsetLeft(n)) }, nil)
+	b.accessor(o, "offsetWidth", func() jsvm.Value { return b.vm.ToValue(b.borderW(n)) }, nil)
+	b.accessor(o, "offsetHeight", func() jsvm.Value { return b.vm.ToValue(b.borderH(n)) }, nil)
+	b.accessor(o, "clientWidth", func() jsvm.Value { w, _ := b.clientSize(n); return b.vm.ToValue(w) }, nil)
+	b.accessor(o, "clientHeight", func() jsvm.Value { _, h := b.clientSize(n); return b.vm.ToValue(h) }, nil)
+	b.accessor(o, "scrollWidth", func() jsvm.Value { w, _ := b.scrollSize(n); return b.vm.ToValue(w) }, nil)
+	b.accessor(o, "scrollHeight", func() jsvm.Value { _, h := b.scrollSize(n); return b.vm.ToValue(h) }, nil)
+	b.accessor(o, "offsetTop", func() jsvm.Value { return b.vm.ToValue(b.offsetTop(n)) }, nil)
+	b.accessor(o, "offsetLeft", func() jsvm.Value { return b.vm.ToValue(b.offsetLeft(n)) }, nil)
 	// scrollTop/scrollLeft: this engine has no real scroll/clip model (a
 	// single static layout pass, no overflow viewport to actually scroll
 	// within), so these were hardcoded to always read 0 with no setter at
-	// all — a script-set value silently did nothing (goja's own no-op
-	// behaviour for an accessor with a nil setter). Real corpus usage
+	// all — a script-set value silently did nothing (an accessor with
+	// no setter ignores the assignment). Real corpus usage
 	// confirmed on pkg.go.dev's own frontend.js, which both sets AND reads
 	// scrollTop back to decide whether to scroll a dropdown/search-results
 	// container so its active item stays visible
@@ -627,8 +627,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// loop or a stuck branch in real widget code like this.
 	for axis := 0; axis < 2; axis++ {
 		b.accessor(o, [2]string{"scrollTop", "scrollLeft"}[axis],
-			func() goja.Value { return b.vm.ToValue(b.scrollPos[n][axis]) },
-			func(v goja.Value) {
+			func() jsvm.Value { return b.vm.ToValue(b.scrollPos[n][axis]) },
+			func(v jsvm.Value) {
 				pos := b.scrollPos[n]
 				pos[axis] = v.ToFloat()
 				b.scrollPos[n] = pos
@@ -651,24 +651,24 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// this element at all, so there is no confirmed real trigger for them
 	// yet (checked directly rather than assumed from a bare grep hit).
 	b.accessor(o, "currentTime",
-		func() goja.Value { return b.vm.ToValue(b.mediaTime[n]) },
-		func(v goja.Value) { b.mediaTime[n] = v.ToFloat() })
-	b.accessor(o, "paused", func() goja.Value {
+		func() jsvm.Value { return b.vm.ToValue(b.mediaTime[n]) },
+		func(v jsvm.Value) { b.mediaTime[n] = v.ToFloat() })
+	b.accessor(o, "paused", func() jsvm.Value {
 		paused, ok := b.mediaPaused[n]
 		return b.vm.ToValue(!ok || paused) // spec default: a media element starts paused
 	}, nil)
-	o.Set("play", func(goja.FunctionCall) goja.Value {
+	o.Set("play", func(jsvm.FunctionCall) jsvm.Value {
 		b.mediaPaused[n] = false
-		return b.resolved(goja.Undefined())
+		return b.resolved(jsvm.Undefined())
 	})
-	o.Set("pause", func(goja.FunctionCall) goja.Value {
+	o.Set("pause", func(jsvm.FunctionCall) jsvm.Value {
 		b.mediaPaused[n] = true
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	b.accessor(o, "offsetParent", func() goja.Value { return b.wrap(elementParent(n)) }, nil)
-	b.accessor(o, "dataset", func() goja.Value { return b.newDataset(n) }, nil)
+	b.accessor(o, "offsetParent", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "dataset", func() jsvm.Value { return b.newDataset(n) }, nil)
 	b.accessor(o, "value",
-		func() goja.Value {
+		func() jsvm.Value {
 			if n.Tag == "select" {
 				// A <select> has no value attribute: its value is its
 				// selected option's (HTML Standard §4.10.7).
@@ -681,7 +681,7 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			v, _ := n.Attribute("value")
 			return b.vm.ToValue(v)
 		},
-		func(v goja.Value) {
+		func(v jsvm.Value) {
 			if n.Tag == "select" {
 				// Setting it selects the first option with that value and
 				// no other; it never writes a value attribute, which a
@@ -699,8 +699,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			b.setAttr(n, "value", v.String())
 		})
 	b.accessor(o, "checked",
-		func() goja.Value { _, ok := n.Attribute("checked"); return b.vm.ToValue(ok) },
-		func(v goja.Value) {
+		func() jsvm.Value { _, ok := n.Attribute("checked"); return b.vm.ToValue(ok) },
+		func(v jsvm.Value) {
 			n.ScriptState |= dom.ScriptChecked
 			if v.ToBoolean() {
 				b.setAttr(n, "checked", "")
@@ -717,8 +717,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// true` on page load for its "select all" bulk-action tri-state
 	// checkboxes (`[data-indeterminate]`).
 	b.accessor(o, "indeterminate",
-		func() goja.Value { return b.vm.ToValue(n.Indeterminate) },
-		func(v goja.Value) { n.Indeterminate = v.ToBoolean() })
+		func() jsvm.Value { return b.vm.ToValue(n.Indeterminate) },
+		func(v jsvm.Value) { n.Indeterminate = v.ToBoolean() })
 	// The Constraint Validation API (HTML Standard §4.10.21.3) was entirely
 	// missing. This engine models NO native constraints at all — no
 	// required/pattern/min/max/step checking against a value — so a
@@ -736,8 +736,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// `""` to clear it, reads `input.validity.customError`/
 	// `.validationMessage` to decide what to show, and gates form submission
 	// on `form.checkValidity()`.
-	b.accessor(o, "validationMessage", func() goja.Value { return b.vm.ToValue(n.CustomValidity) }, nil)
-	b.accessor(o, "validity", func() goja.Value {
+	b.accessor(o, "validationMessage", func() jsvm.Value { return b.vm.ToValue(n.CustomValidity) }, nil)
+	b.accessor(o, "validity", func() jsvm.Value {
 		valid := n.CustomValidity == ""
 		v := b.vm.NewObject()
 		for _, k := range []string{"valueMissing", "typeMismatch", "patternMismatch", "tooLong",
@@ -748,11 +748,11 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		v.Set("valid", valid)
 		return v
 	}, nil)
-	o.Set("setCustomValidity", func(call goja.FunctionCall) goja.Value {
+	o.Set("setCustomValidity", func(call jsvm.FunctionCall) jsvm.Value {
 		n.CustomValidity = call.Argument(0).String()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("checkValidity", func(call goja.FunctionCall) goja.Value {
+	o.Set("checkValidity", func(call jsvm.FunctionCall) jsvm.Value {
 		valid := n.CustomValidity == ""
 		if !valid {
 			ev := b.newEvent("invalid")
@@ -783,8 +783,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// `addEventListener("toggle", ...)` was found anywhere in this
 	// session's fetched scripts.
 	b.accessor(o, "open",
-		func() goja.Value { _, ok := n.Attribute("open"); return b.vm.ToValue(ok) },
-		func(v goja.Value) {
+		func() jsvm.Value { _, ok := n.Attribute("open"); return b.vm.ToValue(ok) },
+		func(v jsvm.Value) {
 			if v.ToBoolean() {
 				b.setAttr(n, "open", "")
 			} else {
@@ -811,8 +811,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// half, which is real and independently valuable for the pseudo-class
 	// case regardless.
 	b.accessor(o, "disabled",
-		func() goja.Value { _, ok := n.Attribute("disabled"); return b.vm.ToValue(ok) },
-		func(v goja.Value) {
+		func() jsvm.Value { _, ok := n.Attribute("disabled"); return b.vm.ToValue(ok) },
+		func(v jsvm.Value) {
 			if v.ToBoolean() {
 				b.setAttr(n, "disabled", "")
 			} else {
@@ -821,8 +821,8 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 		})
 	if n.Tag == "option" {
 		b.accessor(o, "selected",
-			func() goja.Value { _, ok := n.Attribute("selected"); return b.vm.ToValue(ok) },
-			func(v goja.Value) {
+			func() jsvm.Value { _, ok := n.Attribute("selected"); return b.vm.ToValue(ok) },
+			func(v jsvm.Value) {
 				if !v.ToBoolean() {
 					b.removeAttr(n, "selected")
 					return
@@ -845,20 +845,20 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 			})
 	}
 	if n.Tag == "select" {
-		b.accessor(o, "options", func() goja.Value { return b.wrapList(byTag(n, "option")) }, nil)
+		b.accessor(o, "options", func() jsvm.Value { return b.wrapList(byTag(n, "option")) }, nil)
 		b.accessor(o, "selectedIndex",
-			func() goja.Value { return b.vm.ToValue(selectedOptionIndex(n)) },
-			func(v goja.Value) { b.selectOptionAt(n, int(v.ToInteger())) })
+			func() jsvm.Value { return b.vm.ToValue(selectedOptionIndex(n)) },
+			func(v jsvm.Value) { b.selectOptionAt(n, int(v.ToInteger())) })
 	}
 	b.accessor(o, "href",
-		func() goja.Value { v, _ := n.Attribute("href"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "href", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("href"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "href", v.String()) })
 	b.accessor(o, "src",
-		func() goja.Value { v, _ := n.Attribute("src"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "src", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("src"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "src", v.String()) })
 	b.accessor(o, "title",
-		func() goja.Value { v, _ := n.Attribute("title"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "title", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("title"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "title", v.String()) })
 	// The string and boolean attributes an element reflects as IDL
 	// properties of the same meaning (HTML Standard §2.6.1), beyond the
 	// ones set up one by one around here. Without them a script building
@@ -868,13 +868,13 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// had none of what it was given.
 	for prop, attr := range reflectedStrings[n.Tag] {
 		b.accessor(o, prop,
-			func() goja.Value { v, _ := n.Attribute(attr); return b.vm.ToValue(v) },
-			func(v goja.Value) { b.setAttr(n, attr, v.String()) })
+			func() jsvm.Value { v, _ := n.Attribute(attr); return b.vm.ToValue(v) },
+			func(v jsvm.Value) { b.setAttr(n, attr, v.String()) })
 	}
 	for prop, attr := range reflectedBooleans[n.Tag] {
 		b.accessor(o, prop,
-			func() goja.Value { _, ok := n.Attribute(attr); return b.vm.ToValue(ok) },
-			func(v goja.Value) {
+			func() jsvm.Value { _, ok := n.Attribute(attr); return b.vm.ToValue(ok) },
+			func(v jsvm.Value) {
 				if v.ToBoolean() {
 					b.setAttr(n, attr, "")
 				} else {
@@ -887,18 +887,18 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// (locale/direction feature-detection and RTL-aware widgets) and, unlike
 	// title, entirely missing before this fix.
 	b.accessor(o, "lang",
-		func() goja.Value { v, _ := n.Attribute("lang"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "lang", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("lang"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "lang", v.String()) })
 	b.accessor(o, "dir",
-		func() goja.Value { v, _ := n.Attribute("dir"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "dir", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("dir"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "dir", v.String()) })
 	// accessKey: a plain reflected string attribute (HTML Standard §6.7.2),
 	// same shape as lang/dir above. Real corpus usage confirmed:
 	// en.wikipedia.org sets accesskey="j"/"r"/"h"/"o"/"p"/"x"/"k" on its
 	// sidebar navigation links (a real, if legacy, keyboard-shortcut idiom).
 	b.accessor(o, "accessKey",
-		func() goja.Value { v, _ := n.Attribute("accesskey"); return b.vm.ToValue(v) },
-		func(v goja.Value) { b.setAttr(n, "accesskey", v.String()) })
+		func() jsvm.Value { v, _ := n.Attribute("accesskey"); return b.vm.ToValue(v) },
+		func(v jsvm.Value) { b.setAttr(n, "accesskey", v.String()) })
 	// accessKeyLabel is spec'd to return the browser's own platform-specific
 	// rendering of the assigned shortcut (e.g. "Alt+Shift+J") — inherently
 	// implementation- and platform-defined, and real browsers already
@@ -921,11 +921,11 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// when the attribute is absent — the ancestor-inheritance part of the
 	// algorithm is NOT modelled, a disclosed gap, not a fabricated result.
 	b.accessor(o, "spellcheck",
-		func() goja.Value {
+		func() jsvm.Value {
 			v, ok := n.Attribute("spellcheck")
 			return b.vm.ToValue(!ok || !strings.EqualFold(v, "false"))
 		},
-		func(v goja.Value) {
+		func(v jsvm.Value) {
 			if v.ToBoolean() {
 				b.setAttr(n, "spellcheck", "true")
 			} else {
@@ -942,9 +942,9 @@ func (b *binder) defineElement(o *goja.Object, n *dom.Node) {
 	// historical artifact", the spec's own words) and -1 for everything
 	// else. The setter IS a plain reflection (IDL's own [ReflectSetter]).
 	b.accessor(o, "tabIndex",
-		func() goja.Value { return b.vm.ToValue(tabIndexValue(n)) },
-		func(v goja.Value) { b.setAttr(n, "tabindex", strconv.Itoa(int(v.ToInteger()))) })
-	b.accessor(o, "isConnected", func() goja.Value { return b.vm.ToValue(b.isConnected(n)) }, nil)
+		func() jsvm.Value { return b.vm.ToValue(tabIndexValue(n)) },
+		func(v jsvm.Value) { b.setAttr(n, "tabindex", strconv.Itoa(int(v.ToInteger()))) })
+	b.accessor(o, "isConnected", func() jsvm.Value { return b.vm.ToValue(b.isConnected(n)) }, nil)
 }
 
 // tabIndexDefaultFocusable lists the HTML tags the tabIndex getter's own
@@ -1070,10 +1070,10 @@ func (b *binder) removeAttr(n *dom.Node, name string) {
 
 // attributeList builds the value of element.attributes for n, whose object
 // is owner.
-func (b *binder) attributeList(owner *goja.Object, n *dom.Node) goja.Value {
+func (b *binder) attributeList(owner *jsvm.Object, n *dom.Node) jsvm.Value {
 	names := n.AttrNames()
 	items := make([]interface{}, len(names))
-	byName := map[string]*goja.Object{}
+	byName := map[string]*jsvm.Object{}
 	for i, name := range names {
 		a := b.vm.NewObject()
 		if p := b.protos["Attr"]; p != nil {
@@ -1083,12 +1083,12 @@ func (b *binder) attributeList(owner *goja.Object, n *dom.Node) goja.Value {
 		a.Set("localName", name)
 		a.Set("nodeName", name)
 		a.Set("nodeType", 2)
-		a.Set("namespaceURI", goja.Null())
-		a.Set("prefix", goja.Null())
+		a.Set("namespaceURI", jsvm.Null())
+		a.Set("prefix", jsvm.Null())
 		a.Set("specified", true)
 		a.Set("ownerElement", owner)
-		value := func() goja.Value { v, _ := n.Attribute(name); return b.vm.ToValue(v) }
-		set := func(v goja.Value) { b.setAttr(n, name, v.String()) }
+		value := func() jsvm.Value { v, _ := n.Attribute(name); return b.vm.ToValue(v) }
+		set := func(v jsvm.Value) { b.setAttr(n, name, v.String()) }
 		b.accessor(a, "value", value, set)
 		b.accessor(a, "nodeValue", value, set)
 		b.accessor(a, "textContent", value, set)
@@ -1099,19 +1099,19 @@ func (b *binder) attributeList(owner *goja.Object, n *dom.Node) goja.Value {
 	// with what a NamedNodeMap has besides, which a loop over it skips.
 	list := b.vm.NewArray(items...)
 	hidden := func(name string, v interface{}) {
-		_ = list.DefineDataProperty(name, b.vm.ToValue(v), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		_ = list.DefineDataProperty(name, b.vm.ToValue(v), jsvm.FlagTrue, jsvm.FlagTrue, jsvm.FlagFalse)
 	}
-	hidden("getNamedItem", func(call goja.FunctionCall) goja.Value {
+	hidden("getNamedItem", func(call jsvm.FunctionCall) jsvm.Value {
 		if a := byName[strings.ToLower(call.Argument(0).String())]; a != nil {
 			return a
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	hidden("item", func(call goja.FunctionCall) goja.Value {
+	hidden("item", func(call jsvm.FunctionCall) jsvm.Value {
 		if i := int(call.Argument(0).ToInteger()); i >= 0 && i < len(items) {
 			return b.vm.ToValue(items[i])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
 	for name, a := range byName {
 		if list.Get(name) == nil {
@@ -1124,7 +1124,7 @@ func (b *binder) attributeList(owner *goja.Object, n *dom.Node) goja.Value {
 // newRange builds a best-effort Range object: the structural methods are wired
 // as no-ops with sensible return shapes, enough that selection/measurement code
 // (react-intl, tooltip positioning) does not throw.
-func (b *binder) newRange() goja.Value {
+func (b *binder) newRange() jsvm.Value {
 	o := b.vm.NewObject()
 	if p := b.protos["Range"]; p != nil {
 		_ = o.SetPrototype(p)
@@ -1132,17 +1132,17 @@ func (b *binder) newRange() goja.Value {
 	o.Set("collapsed", true)
 	o.Set("startOffset", 0)
 	o.Set("endOffset", 0)
-	o.Set("commonAncestorContainer", goja.Null())
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	o.Set("commonAncestorContainer", jsvm.Null())
+	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
 	for _, m := range []string{"setStart", "setEnd", "setStartBefore", "setStartAfter",
 		"setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse",
 		"deleteContents", "insertNode", "surroundContents", "detach"} {
 		o.Set(m, noop)
 	}
-	o.Set("cloneRange", func(goja.FunctionCall) goja.Value { return b.newRange() })
-	o.Set("cloneContents", func(goja.FunctionCall) goja.Value { return b.wrap(dom.NewElement("#fragment")) })
-	o.Set("extractContents", func(goja.FunctionCall) goja.Value { return b.wrap(dom.NewElement("#fragment")) })
-	o.Set("createContextualFragment", func(call goja.FunctionCall) goja.Value {
+	o.Set("cloneRange", func(jsvm.FunctionCall) jsvm.Value { return b.newRange() })
+	o.Set("cloneContents", func(jsvm.FunctionCall) jsvm.Value { return b.wrap(dom.NewElement("#fragment")) })
+	o.Set("extractContents", func(jsvm.FunctionCall) jsvm.Value { return b.wrap(dom.NewElement("#fragment")) })
+	o.Set("createContextualFragment", func(call jsvm.FunctionCall) jsvm.Value {
 		frag := dom.NewElement("#fragment")
 		if nodes, err := dom.ParseFragment(call.Argument(0).String()); err == nil {
 			for _, c := range nodes {
@@ -1151,9 +1151,9 @@ func (b *binder) newRange() goja.Value {
 		}
 		return b.wrap(frag)
 	})
-	o.Set("getBoundingClientRect", func(goja.FunctionCall) goja.Value { return b.zeroRect() })
-	o.Set("getClientRects", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	o.Set("toString", func(goja.FunctionCall) goja.Value { return b.vm.ToValue("") })
+	o.Set("getBoundingClientRect", func(jsvm.FunctionCall) jsvm.Value { return b.zeroRect() })
+	o.Set("getClientRects", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	o.Set("toString", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue("") })
 	return o
 }
 
@@ -1167,25 +1167,25 @@ func (b *binder) newRange() goja.Value {
 // so every OTHER script on the page that expects `$` to exist failed too with
 // a plain ReferenceError. hasFeature always reporting true matches every
 // real browser's own (permanently deprecated, always-true) implementation.
-func (b *binder) newDOMImplementation() *goja.Object {
+func (b *binder) newDOMImplementation() *jsvm.Object {
 	o := b.vm.NewObject()
-	o.Set("createHTMLDocument", func(call goja.FunctionCall) goja.Value {
+	o.Set("createHTMLDocument", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.newDetachedHTMLDocument()
 	})
-	o.Set("createDocument", func(call goja.FunctionCall) goja.Value {
+	o.Set("createDocument", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.newDetachedXMLDocument(argStringOrEmpty(call.Argument(1)))
 	})
-	o.Set("hasFeature", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
+	o.Set("hasFeature", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
 	return o
 }
 
 // argStringOrEmpty is call.Argument(n).String() that treats a null/
 // undefined argument as "" rather than the literal strings "null"/
-// "undefined" goja's own String() would otherwise give — the shape
+// "undefined" String() would otherwise give — the shape
 // createDocument's real caller needs (`createDocument(null, null,
 // null)`, confirmed below).
-func argStringOrEmpty(v goja.Value) string {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+func argStringOrEmpty(v jsvm.Value) string {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return ""
 	}
 	return v.String()
@@ -1217,17 +1217,17 @@ func argStringOrEmpty(v goja.Value) string {
 // gap, deliberately left unimplemented here (this file's own established
 // "confirmed real usage only" discipline, matching newDetachedHTMLDocument
 // and newTreeWalker's own doc comments just above/below).
-func (b *binder) newDetachedXMLDocument(qualifiedName string) *goja.Object {
+func (b *binder) newDetachedXMLDocument(qualifiedName string) *jsvm.Object {
 	d := b.vm.NewObject()
 	if qualifiedName != "" {
 		d.Set("documentElement", b.wrap(dom.NewElement(qualifiedName)))
 	} else {
-		d.Set("documentElement", goja.Null())
+		d.Set("documentElement", jsvm.Null())
 	}
-	d.Set("createElement", func(call goja.FunctionCall) goja.Value {
+	d.Set("createElement", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewElement(call.Argument(0).String()))
 	})
-	d.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
+	d.Set("createElementNS", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewElement(call.Argument(1).String()))
 	})
 	return d
@@ -1244,7 +1244,7 @@ func (b *binder) newDetachedXMLDocument(qualifiedName string) *goja.Object {
 // no event dispatch, …): jQuery's own usage never reaches for those on the
 // document `createHTMLDocument` returns, and nothing else in this engine
 // calls it, so implementing more would be unconfirmed, speculative surface.
-func (b *binder) newDetachedHTMLDocument() *goja.Object {
+func (b *binder) newDetachedHTMLDocument() *jsvm.Object {
 	html := dom.NewElement("html")
 	head := dom.NewElement("head")
 	body := dom.NewElement("body")
@@ -1254,7 +1254,7 @@ func (b *binder) newDetachedHTMLDocument() *goja.Object {
 	d.Set("documentElement", b.wrap(html))
 	d.Set("head", b.wrap(head))
 	d.Set("body", b.wrap(body))
-	d.Set("createElement", func(call goja.FunctionCall) goja.Value {
+	d.Set("createElement", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewElement(call.Argument(0).String()))
 	})
 	return d
@@ -1280,22 +1280,22 @@ func (b *binder) newDetachedHTMLDocument() *goja.Object {
 // internally — either bit accepts every dom.Text node. 0 (an omitted
 // argument, or the literal value) means SHOW_ALL, matching the spec's
 // documented default for a caller that never passes it.
-func (b *binder) newTreeWalker(root *dom.Node, whatToShow int) *goja.Object {
+func (b *binder) newTreeWalker(root *dom.Node, whatToShow int) *jsvm.Object {
 	current := root
 	o := b.vm.NewObject()
 	o.Set("root", b.wrap(root))
 	b.accessor(o, "currentNode",
-		func() goja.Value { return b.wrap(current) },
-		func(v goja.Value) {
+		func() jsvm.Value { return b.wrap(current) },
+		func(v jsvm.Value) {
 			if n := b.node(v); n != nil {
 				current = n
 			}
 		})
-	o.Set("nextNode", func(goja.FunctionCall) goja.Value {
+	o.Set("nextNode", func(jsvm.FunctionCall) jsvm.Value {
 		for {
 			next := treeWalkerStep(root, current)
 			if next == nil {
-				return goja.Null()
+				return jsvm.Null()
 			}
 			current = next
 			if treeWalkerShows(current, whatToShow) {
@@ -1342,12 +1342,12 @@ func treeWalkerShows(n *dom.Node, whatToShow int) bool {
 }
 
 // newDataset exposes element.dataset (data-* attributes) as a dynamic object.
-func (b *binder) newDataset(n *dom.Node) goja.Value {
+func (b *binder) newDataset(n *dom.Node) jsvm.Value {
 	return b.vm.NewDynamicObject(&datasetDynObj{b: b, n: n})
 }
 
 // zeroRect returns a DOMRect-shaped object of zeros.
-func (b *binder) zeroRect() goja.Value {
+func (b *binder) zeroRect() jsvm.Value {
 	r := b.vm.NewObject()
 	for _, k := range []string{"top", "right", "bottom", "left", "x", "y", "width", "height"} {
 		r.Set(k, 0)
@@ -1356,11 +1356,11 @@ func (b *binder) zeroRect() goja.Value {
 }
 
 // node extracts the *dom.Node backing a wrapped JS value, or nil.
-func (b *binder) node(v goja.Value) *dom.Node {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+func (b *binder) node(v jsvm.Value) *dom.Node {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return nil
 	}
-	obj, ok := v.(*goja.Object)
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return nil
 	}
@@ -1374,7 +1374,7 @@ func (b *binder) node(v goja.Value) *dom.Node {
 
 // coerceNode turns an appendChild/append argument into a node: an existing node
 // wrapper, or a text node from a string/other primitive.
-func (b *binder) coerceNode(v goja.Value) *dom.Node {
+func (b *binder) coerceNode(v jsvm.Value) *dom.Node {
 	if n := b.node(v); n != nil {
 		return n
 	}
@@ -1482,33 +1482,33 @@ func (b *binder) insertAdjacentHTML(n *dom.Node, position, htmlSrc string) {
 }
 
 // installDocument builds and installs the document object on the global scope.
-func (b *binder) installDocument() *goja.Object {
+func (b *binder) installDocument() *jsvm.Object {
 	d := b.vm.NewObject()
 	b.cache[b.root] = d // so document === node lookups resolve
 
-	b.accessor(d, "nodeType", func() goja.Value { return b.vm.ToValue(9) }, nil)
-	b.accessor(d, "nodeName", func() goja.Value { return b.vm.ToValue("#document") }, nil)
+	b.accessor(d, "nodeType", func() jsvm.Value { return b.vm.ToValue(9) }, nil)
+	b.accessor(d, "nodeName", func() jsvm.Value { return b.vm.ToValue("#document") }, nil)
 	// The document as the parent of its nodes: what a script walks the tree
 	// from the top with. GitHub's reads document.firstElementChild for the
 	// root element.
-	b.accessor(d, "childNodes", func() goja.Value { return b.wrapList(b.root.Children) }, nil)
-	b.accessor(d, "children", func() goja.Value { return b.wrapList(elementChildren(b.root)) }, nil)
-	b.accessor(d, "childElementCount", func() goja.Value { return b.vm.ToValue(len(elementChildren(b.root))) }, nil)
-	b.accessor(d, "firstChild", func() goja.Value { return b.wrap(firstChild(b.root)) }, nil)
-	b.accessor(d, "lastChild", func() goja.Value { return b.wrap(lastChild(b.root)) }, nil)
-	b.accessor(d, "firstElementChild", func() goja.Value { return b.wrap(firstElementChild(b.root)) }, nil)
-	b.accessor(d, "lastElementChild", func() goja.Value { return b.wrap(lastElementChild(b.root)) }, nil)
-	b.accessor(d, "parentNode", func() goja.Value { return goja.Null() }, nil)
-	b.accessor(d, "parentElement", func() goja.Value { return goja.Null() }, nil)
-	b.accessor(d, "ownerDocument", func() goja.Value { return goja.Null() }, nil)
-	b.accessor(d, "isConnected", func() goja.Value { return b.vm.ToValue(true) }, nil)
-	d.Set("getRootNode", func(goja.FunctionCall) goja.Value { return d })
-	d.Set("hasChildNodes", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(len(b.root.Children) > 0) })
-	b.accessor(d, "documentElement", func() goja.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
-	b.accessor(d, "body", func() goja.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
-	b.accessor(d, "head", func() goja.Value { return b.wrap(dom.Find(b.root, "head")) }, nil)
-	b.accessor(d, "readyState", func() goja.Value { return b.vm.ToValue("complete") }, nil)
-	b.accessor(d, "characterSet", func() goja.Value { return b.vm.ToValue("UTF-8") }, nil)
+	b.accessor(d, "childNodes", func() jsvm.Value { return b.wrapList(b.root.Children) }, nil)
+	b.accessor(d, "children", func() jsvm.Value { return b.wrapList(elementChildren(b.root)) }, nil)
+	b.accessor(d, "childElementCount", func() jsvm.Value { return b.vm.ToValue(len(elementChildren(b.root))) }, nil)
+	b.accessor(d, "firstChild", func() jsvm.Value { return b.wrap(firstChild(b.root)) }, nil)
+	b.accessor(d, "lastChild", func() jsvm.Value { return b.wrap(lastChild(b.root)) }, nil)
+	b.accessor(d, "firstElementChild", func() jsvm.Value { return b.wrap(firstElementChild(b.root)) }, nil)
+	b.accessor(d, "lastElementChild", func() jsvm.Value { return b.wrap(lastElementChild(b.root)) }, nil)
+	b.accessor(d, "parentNode", func() jsvm.Value { return jsvm.Null() }, nil)
+	b.accessor(d, "parentElement", func() jsvm.Value { return jsvm.Null() }, nil)
+	b.accessor(d, "ownerDocument", func() jsvm.Value { return jsvm.Null() }, nil)
+	b.accessor(d, "isConnected", func() jsvm.Value { return b.vm.ToValue(true) }, nil)
+	d.Set("getRootNode", func(jsvm.FunctionCall) jsvm.Value { return d })
+	d.Set("hasChildNodes", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(len(b.root.Children) > 0) })
+	b.accessor(d, "documentElement", func() jsvm.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
+	b.accessor(d, "body", func() jsvm.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
+	b.accessor(d, "head", func() jsvm.Value { return b.wrap(dom.Find(b.root, "head")) }, nil)
+	b.accessor(d, "readyState", func() jsvm.Value { return b.vm.ToValue("complete") }, nil)
+	b.accessor(d, "characterSet", func() jsvm.Value { return b.vm.ToValue("UTF-8") }, nil)
 	// compatMode was hardcoded to "CSS1Compat" regardless of the page's own
 	// quirks-mode status — dom.Node.Quirks (set on the root by Parse, per its
 	// own doc comment) already drives the CSS cascade's quirks-mode UA
@@ -1517,7 +1517,7 @@ func (b *binder) installDocument() *goja.Object {
 	// opt into standards mode" — always answered no, even on a genuinely
 	// quirks-mode page. news.ycombinator.com (this session's own corpus) IS
 	// exactly such a page: no doctype at all, real quirks mode.
-	b.accessor(d, "compatMode", func() goja.Value {
+	b.accessor(d, "compatMode", func() jsvm.Value {
 		if b.root.Quirks {
 			return b.vm.ToValue("BackCompat")
 		}
@@ -1527,13 +1527,13 @@ func (b *binder) installDocument() *goja.Object {
 	// — the same live value backing window.location.href, read fresh each
 	// call so a script that navigates via location.assign()/replace() (which
 	// updates b.opt.PageURL) sees a consistent document.URL afterwards too.
-	b.accessor(d, "URL", func() goja.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
-	b.accessor(d, "documentURI", func() goja.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
+	b.accessor(d, "URL", func() jsvm.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
+	b.accessor(d, "documentURI", func() jsvm.Value { return b.vm.ToValue(b.opt.PageURL) }, nil)
 	// domain is the host of the document's URL, without the port. A script
 	// reads it to scope the cookies it sets: GitHub's bundle throws "Unable
 	// to get document domain" when it is not there, which ended every one
 	// of the page's module scripts.
-	b.accessor(d, "domain", func() goja.Value {
+	b.accessor(d, "domain", func() jsvm.Value {
 		if u, err := url.Parse(b.opt.PageURL); err == nil {
 			return b.vm.ToValue(u.Hostname())
 		}
@@ -1542,8 +1542,8 @@ func (b *binder) installDocument() *goja.Object {
 	// defaultView is the document's window. React Router asks the document
 	// for it to get at history, so every page routed by it stopped at an
 	// error boundary without it.
-	b.accessor(d, "defaultView", func() goja.Value { return b.vm.GlobalObject() }, nil)
-	b.accessor(d, "hidden", func() goja.Value { return b.vm.ToValue(false) }, nil)
+	b.accessor(d, "defaultView", func() jsvm.Value { return b.vm.GlobalObject() }, nil)
+	b.accessor(d, "hidden", func() jsvm.Value { return b.vm.ToValue(false) }, nil)
 	// document.referrer did not exist at all — confirmed live (round 200)
 	// via Fathom Analytics' own widely-served script.js, whose
 	// trackPageview() reads `document.referrer.indexOf(hostname)`
@@ -1553,104 +1553,104 @@ func (b *binder) installDocument() *goja.Object {
 	// referring document — the honest value here, since this engine's
 	// single-URL fetch model has no notion of a referring page at all (no
 	// navigation history to have arrived FROM).
-	b.accessor(d, "referrer", func() goja.Value { return b.vm.ToValue("") }, nil)
-	b.accessor(d, "visibilityState", func() goja.Value { return b.vm.ToValue("visible") }, nil)
+	b.accessor(d, "referrer", func() jsvm.Value { return b.vm.ToValue("") }, nil)
+	b.accessor(d, "visibilityState", func() jsvm.Value { return b.vm.ToValue("visible") }, nil)
 	b.accessor(d, "title",
-		func() goja.Value { return b.vm.ToValue(dom.Title(b.root)) },
-		func(v goja.Value) { b.setTitle(v.String()) })
+		func() jsvm.Value { return b.vm.ToValue(dom.Title(b.root)) },
+		func(v jsvm.Value) { b.setTitle(v.String()) })
 	b.accessor(d, "cookie",
-		func() goja.Value { return b.vm.ToValue(b.cookie) },
-		func(v goja.Value) { b.cookie = mergeCookie(b.cookie, v.String()) })
-	b.accessor(d, "implementation", func() goja.Value { return b.newDOMImplementation() }, nil)
+		func() jsvm.Value { return b.vm.ToValue(b.cookie) },
+		func(v jsvm.Value) { b.cookie = mergeCookie(b.cookie, v.String()) })
+	b.accessor(d, "implementation", func() jsvm.Value { return b.newDOMImplementation() }, nil)
 
-	d.Set("getElementById", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementById", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(byID(b.root, call.Argument(0).String()))
 	})
-	d.Set("querySelector", func(call goja.FunctionCall) goja.Value {
+	d.Set("querySelector", func(call jsvm.FunctionCall) jsvm.Value {
 		if got := b.query(b.root, call.Argument(0).String(), true); len(got) > 0 {
 			return b.wrap(got[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	d.Set("querySelectorAll", func(call goja.FunctionCall) goja.Value {
+	d.Set("querySelectorAll", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(b.query(b.root, call.Argument(0).String(), false))
 	})
-	d.Set("getElementsByTagName", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementsByTagName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byTag(b.root, strings.ToLower(call.Argument(0).String())))
 	})
-	d.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementsByClassName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byClass(b.root, strings.Fields(call.Argument(0).String())))
 	})
-	d.Set("getElementsByName", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementsByName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byName(b.root, call.Argument(0).String()))
 	})
 	// An element of a defined custom element's name is constructed as it is
 	// made (see customelements.go).
-	d.Set("createElement", func(call goja.FunctionCall) goja.Value {
+	d.Set("createElement", func(call jsvm.FunctionCall) jsvm.Value {
 		n := dom.NewElement(call.Argument(0).String())
 		b.upgradeByName(n)
 		return b.wrap(n)
 	})
-	d.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
+	d.Set("createElementNS", func(call jsvm.FunctionCall) jsvm.Value {
 		n := dom.NewElement(call.Argument(1).String())
 		b.upgradeByName(n)
 		return b.wrap(n)
 	})
-	d.Set("createTextNode", func(call goja.FunctionCall) goja.Value {
+	d.Set("createTextNode", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewText(call.Argument(0).String()))
 	})
-	d.Set("createComment", func(call goja.FunctionCall) goja.Value {
+	d.Set("createComment", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewComment(call.Argument(0).String()))
 	})
-	d.Set("createDocumentFragment", func(goja.FunctionCall) goja.Value {
+	d.Set("createDocumentFragment", func(jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(dom.NewElement("#fragment"))
 	})
-	d.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		opts, _ := call.Argument(2).(*goja.Object)
+	d.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
+		opts, _ := call.Argument(2).(*jsvm.Object)
 		b.addListener(b.docNode, call.Argument(0).String(), call.Argument(1), optBool(opts, "once"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	d.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	d.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		b.removeListener(b.docNode, call.Argument(0).String(), call.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	d.Set("dispatchEvent", func(call goja.FunctionCall) goja.Value {
+	d.Set("dispatchEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		b.dispatch(b.docNode, eventType(call.Argument(0)), call.Argument(0))
 		return b.vm.ToValue(true)
 	})
-	d.Set("hasFocus", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(true) })
-	d.Set("elementFromPoint", func(goja.FunctionCall) goja.Value { return goja.Null() })
-	d.Set("elementsFromPoint", func(goja.FunctionCall) goja.Value { return b.vm.NewArray() })
-	d.Set("getSelection", func(goja.FunctionCall) goja.Value { return goja.Null() })
-	d.Set("createRange", func(goja.FunctionCall) goja.Value { return b.newRange() })
-	d.Set("createEvent", func(call goja.FunctionCall) goja.Value { return b.newEvent("") })
-	d.Set("createNodeIterator", func(goja.FunctionCall) goja.Value { return b.vm.NewObject() })
-	d.Set("createTreeWalker", func(call goja.FunctionCall) goja.Value {
+	d.Set("hasFocus", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(true) })
+	d.Set("elementFromPoint", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
+	d.Set("elementsFromPoint", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewArray() })
+	d.Set("getSelection", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Null() })
+	d.Set("createRange", func(jsvm.FunctionCall) jsvm.Value { return b.newRange() })
+	d.Set("createEvent", func(call jsvm.FunctionCall) jsvm.Value { return b.newEvent("") })
+	d.Set("createNodeIterator", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewObject() })
+	d.Set("createTreeWalker", func(call jsvm.FunctionCall) jsvm.Value {
 		root := b.node(call.Argument(0))
 		if root == nil {
 			root = b.root
 		}
 		whatToShow := 0 // SHOW_ALL (spec default, and what an omitted/undefined argument means)
-		if a := call.Argument(1); !goja.IsUndefined(a) {
+		if a := call.Argument(1); !jsvm.IsUndefined(a) {
 			whatToShow = int(a.ToInteger())
 		}
 		return b.newTreeWalker(root, whatToShow)
 	})
-	d.Set("importNode", func(call goja.FunctionCall) goja.Value {
+	d.Set("importNode", func(call jsvm.FunctionCall) jsvm.Value {
 		c := cloneNode(b.node(call.Argument(0)), call.Argument(1).ToBoolean())
 		b.upgradeTree(c)
 		return b.wrap(c)
 	})
-	d.Set("adoptNode", func(call goja.FunctionCall) goja.Value { return call.Argument(0) })
-	d.Set("contains", func(call goja.FunctionCall) goja.Value {
+	d.Set("adoptNode", func(call jsvm.FunctionCall) jsvm.Value { return call.Argument(0) })
+	d.Set("contains", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(contains(b.root, b.node(call.Argument(0))))
 	})
-	d.Set("execCommand", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
-	d.Set("queryCommandState", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(false) })
-	d.Set("write", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	d.Set("writeln", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	d.Set("open", func(goja.FunctionCall) goja.Value { return d })
-	d.Set("close", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	d.Set("execCommand", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	d.Set("queryCommandState", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	d.Set("write", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	d.Set("writeln", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	d.Set("open", func(jsvm.FunctionCall) jsvm.Value { return d })
+	d.Set("close", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 	// document.currentScript: non-null only while a classic <script> is
 	// synchronously executing (see binder.currentScript's own doc comment).
 	// Hardcoded to always-null before this — real bundlers commonly read
@@ -1659,11 +1659,11 @@ func (b *binder) installDocument() *goja.Object {
 	// tailwindcss.com: its Turbopack runtime threw "chunk path empty but
 	// not in a worker" for every non-worker chunk load, since the base path
 	// it derives this way came back empty.
-	b.accessor(d, "currentScript", func() goja.Value { return b.wrap(b.currentScript) }, nil)
+	b.accessor(d, "currentScript", func() jsvm.Value { return b.wrap(b.currentScript) }, nil)
 	// styleSheets: the sheets of the document's <style> elements, in tree
 	// order. A sheet a <link> brought is not among them: its text is not in
 	// the document for a rule to be written to.
-	b.accessor(d, "styleSheets", func() goja.Value {
+	b.accessor(d, "styleSheets", func() jsvm.Value {
 		var sheets []interface{}
 		for _, n := range byTag(b.root, "style") {
 			sheets = append(sheets, b.styleSheetFor(n))
@@ -1673,15 +1673,15 @@ func (b *binder) installDocument() *goja.Object {
 	// adoptedStyleSheets keeps the sheets it is given, and that is all: a
 	// constructed sheet styles nothing here (see stylesheet.go).
 	b.accessor(d, "adoptedStyleSheets",
-		func() goja.Value {
+		func() jsvm.Value {
 			if b.adoptedSheets == nil {
 				b.adoptedSheets = b.vm.NewArray()
 			}
 			return b.adoptedSheets
 		},
-		func(v goja.Value) { b.adoptedSheets = v })
-	b.accessor(d, "activeElement", func() goja.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
-	b.accessor(d, "scrollingElement", func() goja.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
+		func(v jsvm.Value) { b.adoptedSheets = v })
+	b.accessor(d, "activeElement", func() jsvm.Value { return b.wrap(dom.Find(b.root, "body")) }, nil)
+	b.accessor(d, "scrollingElement", func() jsvm.Value { return b.wrap(dom.Find(b.root, "html")) }, nil)
 	if p := b.protos["Document"]; p != nil {
 		_ = d.SetPrototype(p)
 	}
@@ -2102,8 +2102,8 @@ func isEqualNode(a, b *dom.Node, depth int) bool {
 // memory in under 9 seconds, and the existing JS heap watchdog
 // (heapGuardedContext) cannot stop it regardless of how low its limit is
 // set — its Interrupt() takes effect only at the NEXT bytecode instruction
-// goja executes, but a single already-in-flight cloneNode(true) call is one
-// uninterruptible native Go call from goja's own point of view, and that one
+// the VM executes, but a single already-in-flight cloneNode(true) call is one
+// uninterruptible native Go call from the VM's point of view, and that one
 // call alone is what balloons memory once the input tree is already large.
 // Bounding it from WITHIN the clone turns unbounded-per-call exponential
 // growth into bounded-per-call linear growth — the same shape as round

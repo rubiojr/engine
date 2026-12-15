@@ -6,14 +6,14 @@ package js
 import (
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // swRegistration is this page's single navigator.serviceWorker registration
 // (see binder.serviceWorker's own doc comment, js.go, for why at most one).
 // scriptURL is the SW's own resolved script URL (its "own origin" for any
 // fetch it makes); swb is its own dedicated global-scope binder, built by
-// newWorkerBinder exactly like a Worker's — same dop251/goja Runtime
+// newWorkerBinder exactly like a Worker's — same Runtime
 // isolation, same sentinel windowNode/docNode, same timer/listener maps —
 // just with a different, SW-shaped global install (installServiceWorkerGlobals
 // below) in place of installWorkerGlobals.
@@ -28,7 +28,7 @@ type swRegistration struct {
 	// three event types ("install", "activate", "fetch"), so the generic
 	// machinery's extra features (capture/bubble, "once", onX attributes)
 	// would be pure unused surface.
-	listeners map[string][]goja.Callable
+	listeners map[string][]jsvm.Callable
 	// activated is true once install+activate have both run — see swRegister.
 	// Gates dispatchReloadFetchEvent: a page must not dispatch "fetch" to a
 	// registration still mid-install.
@@ -48,14 +48,14 @@ type swRegistration struct {
 // reasonable, best-effort stand-ins so a script that merely reads them
 // (rather than depending on real multi-page controller semantics) does not
 // see "undefined is not an object".
-func (b *binder) newServiceWorkerContainer() goja.Value {
+func (b *binder) newServiceWorkerContainer() jsvm.Value {
 	o := b.vm.NewObject()
-	o.Set("register", func(call goja.FunctionCall) goja.Value {
+	o.Set("register", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.swRegister(call.Argument(0).String())
 	})
-	o.Set("ready", b.resolved(goja.Undefined()))
-	o.Set("controller", goja.Null())
-	o.Set("addEventListener", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	o.Set("ready", b.resolved(jsvm.Undefined()))
+	o.Set("controller", jsvm.Null())
+	o.Set("addEventListener", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 	return o
 }
 
@@ -64,13 +64,12 @@ func (b *binder) newServiceWorkerContainer() goja.Value {
 // newWorkerBinder exactly as newWorker does, worker.go:437), then
 // synchronously runs it through install -> activate. No goroutine/channel:
 // a registered listener function calling fetch(...).then(...) has every one
-// of its reactions fully run by the time callSafely returns — goja's own
-// Runtime.leave() drains the job/microtask queue at every Go<->JS call
-// boundary (confirmed directly in dop251/goja's runtime.go; this engine
+// of its reactions fully run by the time callSafely returns — the VM
+// runs the pending promise jobs before a call from Go returns (this engine
 // already relies on the same mechanism for fetch() itself — see its own doc
 // comment, net.go) — so install/activate/fetch can each be dispatched with a
 // single, ordinary nested Go call.
-func (b *binder) swRegister(scriptArg string) goja.Value {
+func (b *binder) swRegister(scriptArg string) jsvm.Value {
 	promise, resolve, reject := b.vm.NewPromise()
 
 	abs, ok := resolveURL(b.opt.PageURL, scriptArg)
@@ -95,7 +94,7 @@ func (b *binder) swRegister(scriptArg string) goja.Value {
 
 	reg := &swRegistration{
 		scriptURL: abs,
-		listeners: map[string][]goja.Callable{},
+		listeners: map[string][]jsvm.Callable{},
 	}
 	reg.swb = newWorkerBinder(swOpt, b.deadman, root)
 	reg.installServiceWorkerGlobals()
@@ -107,8 +106,8 @@ func (b *binder) swRegister(scriptArg string) goja.Value {
 	b.setServiceWorker(reg)
 
 	if err := reg.swb.runRethrow(src, abs); err != nil {
-		// reject on b's own vm/promise, never reg.swb's — mixing goja.Value
-		// objects across two *goja.Runtime instances panics ("illegal
+		// reject on b's own vm/promise, never reg.swb's — mixing jsvm.Value
+		// objects across two *jsvm.Runtime instances panics ("illegal
 		// runtime transition of an Object").
 		b.setServiceWorker(nil)
 		_ = reject(b.vm.NewGoError(err))
@@ -121,11 +120,11 @@ func (b *binder) swRegister(scriptArg string) goja.Value {
 
 	regObj := b.vm.NewObject()
 	regObj.Set("scope", b.opt.PageURL)
-	regObj.Set("installing", goja.Null())
-	regObj.Set("waiting", goja.Null())
+	regObj.Set("installing", jsvm.Null())
+	regObj.Set("waiting", jsvm.Null())
 	regObj.Set("active", reg.scriptURL)
-	regObj.Set("update", func(goja.FunctionCall) goja.Value { return b.resolved(goja.Undefined()) })
-	regObj.Set("unregister", func(goja.FunctionCall) goja.Value {
+	regObj.Set("update", func(jsvm.FunctionCall) jsvm.Value { return b.resolved(jsvm.Undefined()) })
+	regObj.Set("unregister", func(jsvm.FunctionCall) jsvm.Value {
 		b.setServiceWorker(nil)
 		return b.resolved(b.vm.ToValue(true))
 	})
@@ -152,21 +151,21 @@ func (reg *swRegistration) installServiceWorkerGlobals() {
 	}
 	g.Set("console", swb.newConsole())
 	swb.installNet(g)
-	g.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+	g.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		typ := call.Argument(0).String()
-		if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+		if fn, ok := jsvm.AssertFunction(call.Argument(1)); ok {
 			reg.listeners[typ] = append(reg.listeners[typ], fn)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("skipWaiting", func(goja.FunctionCall) goja.Value {
+	g.Set("skipWaiting", func(jsvm.FunctionCall) jsvm.Value {
 		reg.skipWaitingCalled = true
-		return swb.resolved(goja.Undefined())
+		return swb.resolved(jsvm.Undefined())
 	})
 	clients := swb.vm.NewObject()
-	clients.Set("claim", func(goja.FunctionCall) goja.Value {
+	clients.Set("claim", func(jsvm.FunctionCall) jsvm.Value {
 		reg.clientsClaimed = true
-		return swb.resolved(goja.Undefined())
+		return swb.resolved(jsvm.Undefined())
 	})
 	g.Set("clients", clients)
 }
@@ -182,7 +181,7 @@ func (reg *swRegistration) dispatchLifecycle(typ string) {
 		return
 	}
 	ev := reg.swb.vm.NewObject()
-	ev.Set("waitUntil", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	ev.Set("waitUntil", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 	for _, fn := range fns {
 		// Matches runScripts'/drainTimers' own pre-call b.expired() check
 		// (js.go:529,672): once the budget is spent, stop dispatching rather
@@ -192,7 +191,7 @@ func (reg *swRegistration) dispatchLifecycle(typ string) {
 		if reg.swb.expired() {
 			return
 		}
-		reg.swb.callSafely(fn, goja.Undefined(), ev)
+		reg.swb.callSafely(fn, jsvm.Undefined(), ev)
 	}
 }
 
@@ -221,13 +220,13 @@ func (b *binder) dispatchReloadFetchEvent() {
 	reqObj.Set("mode", "navigate")
 	reqObj.Set("cache", "default")
 
-	var responded goja.Value
+	var responded jsvm.Value
 	evObj := reg.swb.vm.NewObject()
 	evObj.Set("request", reqObj)
-	evObj.Set("waitUntil", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-	evObj.Set("respondWith", func(call goja.FunctionCall) goja.Value {
+	evObj.Set("waitUntil", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	evObj.Set("respondWith", func(call jsvm.FunctionCall) jsvm.Value {
 		responded = call.Argument(0)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 
 	for _, fn := range fns {
@@ -235,7 +234,7 @@ func (b *binder) dispatchReloadFetchEvent() {
 		if reg.swb.expired() {
 			return
 		}
-		reg.swb.callSafely(fn, goja.Undefined(), evObj)
+		reg.swb.callSafely(fn, jsvm.Undefined(), evObj)
 	}
 	if responded == nil {
 		return
@@ -243,11 +242,11 @@ func (b *binder) dispatchReloadFetchEvent() {
 
 	// responded is already fully settled by now — see swRegister's own doc
 	// comment on why no explicit await is needed here.
-	prom, ok := responded.Export().(*goja.Promise)
-	if !ok || prom.State() != goja.PromiseStateFulfilled {
+	prom, ok := responded.Export().(*jsvm.Promise)
+	if !ok || prom.State() != jsvm.PromiseStateFulfilled {
 		return
 	}
-	respObj, ok := prom.Result().(*goja.Object)
+	respObj, ok := prom.Result().(*jsvm.Object)
 	if !ok {
 		return
 	}
@@ -269,22 +268,22 @@ func (b *binder) dispatchReloadFetchEvent() {
 }
 
 // headerFromResponseObject reads one header off a Response-shaped
-// *goja.Object (as returned by newResponse/newResponseFromInit, net.go) by
+// *jsvm.Object (as returned by newResponse/newResponseFromInit, net.go) by
 // invoking its own "headers.get" JS method — the Go-side header map inside
 // that Headers object (net.go:282-375) is not exported, only reachable
-// through its own closures, so this goes through goja.AssertFunction rather
+// through its own closures, so this goes through jsvm.AssertFunction rather
 // than a direct Go-side lookup.
-func headerFromResponseObject(swb *binder, respObj *goja.Object, name string) string {
-	hdrsObj, ok := respObj.Get("headers").(*goja.Object)
+func headerFromResponseObject(swb *binder, respObj *jsvm.Object, name string) string {
+	hdrsObj, ok := respObj.Get("headers").(*jsvm.Object)
 	if !ok {
 		return ""
 	}
-	getFn, ok := goja.AssertFunction(hdrsObj.Get("get"))
+	getFn, ok := jsvm.AssertFunction(hdrsObj.Get("get"))
 	if !ok {
 		return ""
 	}
-	v, err := getFn(goja.Undefined(), swb.vm.ToValue(name))
-	if err != nil || v == nil || goja.IsNull(v) || goja.IsUndefined(v) {
+	v, err := getFn(jsvm.Undefined(), swb.vm.ToValue(name))
+	if err != nil || v == nil || jsvm.IsNull(v) || jsvm.IsUndefined(v) {
 		return ""
 	}
 	return v.String()

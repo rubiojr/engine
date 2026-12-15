@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -20,12 +20,12 @@ import (
 // than blocking the page's own script forever (see postToWorker).
 const workerInboxCap = 64
 
-// jsWorker is one `new Worker(url)`: a second, independent binder+goja.Runtime
-// on its own goroutine. goja's own documented contract is one Runtime per
+// jsWorker is one `new Worker(url)`: a second, independent binder+jsvm.Runtime
+// on its own goroutine. The VM's contract is one Runtime per
 // goroutine with no passing object values between runtimes, so a Worker is
 // architecturally a second VM, not a second thread sharing the first —
 // everything crossing the main<->worker boundary goes through
-// cloneValue/reconstructValue (clone.go), never a raw goja.Value.
+// cloneValue/reconstructValue (clone.go), never a raw jsvm.Value.
 //
 // Worker.postMessage (postToWorker, below) is genuinely asynchronous, as
 // the spec requires: it clones the value and queues it, then returns
@@ -76,11 +76,11 @@ func newWorkerBinder(opt Options, deadline time.Time, root *binder) *binder {
 	return &binder{
 		vm:         newVM(),
 		opt:        opt,
-		cache:      map[*dom.Node]*goja.Object{},
+		cache:      map[*dom.Node]*jsvm.Object{},
 		windowNode: self,
 		docNode:    self,
 		listeners:  map[*dom.Node]map[string][]*eventListenerEntry{},
-		onHandlers: map[*dom.Node]map[string]goja.Value{},
+		onHandlers: map[*dom.Node]map[string]jsvm.Value{},
 		executed:   map[*dom.Node]bool{},
 		deadman:    deadline,
 		timeOrigin: time.Now(),
@@ -199,41 +199,41 @@ func (w *jsWorker) installWorkerGlobals() {
 	// ITS creating worker's location, recursively) — the one thing that
 	// needed fixing for this to be safe was stopWorkers' own cleanup not
 	// cascading into a worker's own children; see its own doc comment.
-	g.Set("Worker", func(call goja.ConstructorCall) *goja.Object { return wb.newWorker(call) })
+	g.Set("Worker", func(call jsvm.ConstructorCall) *jsvm.Object { return wb.newWorker(call) })
 
-	g.Set("postMessage", func(call goja.FunctionCall) goja.Value {
+	g.Set("postMessage", func(call jsvm.FunctionCall) jsvm.Value {
 		cv, err := cloneValue(call.Argument(0))
 		if err != nil {
 			wb.logf("postMessage: %v", err)
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		w.mainMu.Lock()
 		w.mainInbox = append(w.mainInbox, cv)
 		w.mainMu.Unlock()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
-		opts, _ := call.Argument(2).(*goja.Object)
+	g.Set("addEventListener", func(call jsvm.FunctionCall) jsvm.Value {
+		opts, _ := call.Argument(2).(*jsvm.Object)
 		wb.addListener(wb.windowNode, call.Argument(0).String(), call.Argument(1), optBool(opts, "once"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+	g.Set("removeEventListener", func(call jsvm.FunctionCall) jsvm.Value {
 		wb.removeListener(wb.windowNode, call.Argument(0).String(), call.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	g.Set("dispatchEvent", func(call goja.FunctionCall) goja.Value {
+	g.Set("dispatchEvent", func(call jsvm.FunctionCall) jsvm.Value {
 		wb.dispatch(wb.windowNode, eventType(call.Argument(0)), call.Argument(0))
 		return wb.vm.ToValue(true)
 	})
 	wb.accessor(g, "onmessage",
-		func() goja.Value { return orUndefined(wb.onHandler(wb.windowNode, "message")) },
-		func(v goja.Value) { wb.setOnHandler(wb.windowNode, "message", v) })
+		func() jsvm.Value { return orUndefined(wb.onHandler(wb.windowNode, "message")) },
+		func(v jsvm.Value) { wb.setOnHandler(wb.windowNode, "message", v) })
 	wb.accessor(g, "onerror",
-		func() goja.Value { return orUndefined(wb.onHandler(wb.windowNode, "error")) },
-		func(v goja.Value) { wb.setOnHandler(wb.windowNode, "error", v) })
-	g.Set("close", func(goja.FunctionCall) goja.Value {
+		func() jsvm.Value { return orUndefined(wb.onHandler(wb.windowNode, "error")) },
+		func(v jsvm.Value) { wb.setOnHandler(wb.windowNode, "error", v) })
+	g.Set("close", func(jsvm.FunctionCall) jsvm.Value {
 		w.stop.Do(func() { close(w.stopCh) })
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	// importScripts (HTML Standard §10.3.4, WorkerGlobalScope): the one
 	// thing a classic dedicated worker needs that this package's own
@@ -265,7 +265,7 @@ func (w *jsWorker) installWorkerGlobals() {
 // Confirmed needed directly: go-gfx/webgpu's own record_js.go constructs
 // exactly this `new Blob(...)` -> `URL.createObjectURL` ->
 // `importScripts(thatBlobURL)` chain inside a Worker.
-func (b *binder) importScripts(call goja.FunctionCall) goja.Value {
+func (b *binder) importScripts(call jsvm.FunctionCall) jsvm.Value {
 	urls := make([]string, len(call.Arguments))
 	for i, a := range call.Arguments {
 		urls[i] = a.String()
@@ -294,14 +294,14 @@ func (b *binder) importScripts(call goja.FunctionCall) goja.Value {
 			src = s
 		}
 		if err := b.runRethrow(src, u); err != nil {
-			var exc *goja.Exception
+			var exc *jsvm.Exception
 			if errors.As(err, &exc) {
 				panic(exc.Value())
 			}
 			panic(b.vm.NewGoError(err))
 		}
 	}
-	return goja.Undefined()
+	return jsvm.Undefined()
 }
 
 // runRethrow compiles and runs one script exactly like execute (js.go),
@@ -441,35 +441,35 @@ func (w *jsWorker) deliver(task workerTask) {
 // fetch in this binder being synchronous-from-JS's-perspective. A fetch
 // failure dispatches "error" on the wrapper, mirroring runScripts' own
 // failed-external-script precedent, rather than throwing.
-func (b *binder) newWorker(call goja.ConstructorCall) *goja.Object {
+func (b *binder) newWorker(call jsvm.ConstructorCall) *jsvm.Object {
 	o := b.vm.NewObject()
 	wrapperNode := &dom.Node{Type: dom.Element, Tag: "#worker"}
 
-	o.Set("addEventListener", func(c goja.FunctionCall) goja.Value {
-		opts, _ := c.Argument(2).(*goja.Object)
+	o.Set("addEventListener", func(c jsvm.FunctionCall) jsvm.Value {
+		opts, _ := c.Argument(2).(*jsvm.Object)
 		b.addListener(wrapperNode, c.Argument(0).String(), c.Argument(1), optBool(opts, "once"))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("removeEventListener", func(c goja.FunctionCall) goja.Value {
+	o.Set("removeEventListener", func(c jsvm.FunctionCall) jsvm.Value {
 		b.removeListener(wrapperNode, c.Argument(0).String(), c.Argument(1))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("dispatchEvent", func(c goja.FunctionCall) goja.Value {
+	o.Set("dispatchEvent", func(c jsvm.FunctionCall) jsvm.Value {
 		b.dispatch(wrapperNode, eventType(c.Argument(0)), c.Argument(0))
 		return b.vm.ToValue(true)
 	})
 	b.accessor(o, "onmessage",
-		func() goja.Value { return orUndefined(b.onHandler(wrapperNode, "message")) },
-		func(v goja.Value) { b.setOnHandler(wrapperNode, "message", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(wrapperNode, "message")) },
+		func(v jsvm.Value) { b.setOnHandler(wrapperNode, "message", v) })
 	b.accessor(o, "onerror",
-		func() goja.Value { return orUndefined(b.onHandler(wrapperNode, "error")) },
-		func(v goja.Value) { b.setOnHandler(wrapperNode, "error", v) })
+		func() jsvm.Value { return orUndefined(b.onHandler(wrapperNode, "error")) },
+		func(v jsvm.Value) { b.setOnHandler(wrapperNode, "error", v) })
 
 	scriptArg := call.Argument(0).String()
 	src, ok := b.fetchScript(scriptArg)
 	if !ok {
-		o.Set("postMessage", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-		o.Set("terminate", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+		o.Set("postMessage", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+		o.Set("terminate", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 		// Queued, not dispatched here directly: the fetch already happened
 		// synchronously (fetchScript, like every other fetch in this
 		// binder), but the calling script's very next line is almost always
@@ -481,7 +481,7 @@ func (b *binder) newWorker(call goja.ConstructorCall) *goja.Object {
 		// naturally land after the constructor call returns).
 		b.jobs = append(b.jobs, timerJob{fn: b.wrapJob(func() {
 			b.dispatch(wrapperNode, "error", b.newEvent("error"))
-		}), self: goja.Undefined()})
+		}), self: jsvm.Undefined()})
 		return o
 	}
 
@@ -528,15 +528,15 @@ func (b *binder) newWorker(call goja.ConstructorCall) *goja.Object {
 	// job mechanism lets the REST of this script run first.
 	b.jobs = append(b.jobs, timerJob{fn: b.wrapJob(func() {
 		b.drainWorkerInboxes()
-	}), self: goja.Undefined()})
+	}), self: jsvm.Undefined()})
 
-	o.Set("postMessage", func(c goja.FunctionCall) goja.Value {
+	o.Set("postMessage", func(c jsvm.FunctionCall) jsvm.Value {
 		b.postToWorker(w, c.Argument(0))
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("terminate", func(goja.FunctionCall) goja.Value {
+	o.Set("terminate", func(jsvm.FunctionCall) jsvm.Value {
 		w.stop.Do(func() { close(w.stopCh) })
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }
@@ -571,7 +571,7 @@ func (b *binder) newWorker(call goja.ConstructorCall) *goja.Object {
 // direct test: it broke JS's own run-to-completion guarantee, letting a
 // setTimeout/Promise.then callback interleave into the MIDDLE of the
 // currently-running synchronous script that called postMessage.
-func (b *binder) postToWorker(w *jsWorker, data goja.Value) {
+func (b *binder) postToWorker(w *jsWorker, data jsvm.Value) {
 	cv, err := cloneValue(data)
 	if err != nil {
 		b.logf("Worker.postMessage: %v", err)

@@ -6,7 +6,7 @@ package js
 import (
 	"fmt"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -27,9 +27,9 @@ type mutationObserverReg struct {
 	// non-nil (a nil slice means "not given" — every attribute matches, per
 	// spec's own "options[attributeFilter] does not exist" branch).
 	attributeFilter []string
-	callback        goja.Callable
-	self            *goja.Object
-	pending         []goja.Value
+	callback        jsvm.Callable
+	self            *jsvm.Object
+	pending         []jsvm.Value
 	scheduled       bool
 }
 
@@ -46,19 +46,19 @@ type mutationObserverReg struct {
 // the pre-existing no-op stub: unlike MutationObserver, honouring them
 // correctly needs real layout geometry/paint-timing integration, a
 // substantially larger, separate piece of work.
-func (b *binder) installMutationObserver(g *goja.Object) {
-	g.Set("MutationObserver", func(call goja.ConstructorCall) *goja.Object {
-		cb, _ := goja.AssertFunction(call.Argument(0))
+func (b *binder) installMutationObserver(g *jsvm.Object) {
+	g.Set("MutationObserver", func(call jsvm.ConstructorCall) *jsvm.Object {
+		cb, _ := jsvm.AssertFunction(call.Argument(0))
 		reg := &mutationObserverReg{callback: cb}
 		o := b.vm.NewObject()
 		reg.self = o
 
-		o.Set("observe", func(fc goja.FunctionCall) goja.Value {
+		o.Set("observe", func(fc jsvm.FunctionCall) jsvm.Value {
 			target := b.node(fc.Argument(0))
 			if target == nil {
-				return goja.Undefined()
+				return jsvm.Undefined()
 			}
-			opts, _ := fc.Argument(1).(*goja.Object)
+			opts, _ := fc.Argument(1).(*jsvm.Object)
 			reg.target = target
 			reg.subtree = optBool(opts, "subtree")
 			reg.childList = optBool(opts, "childList")
@@ -77,19 +77,19 @@ func (b *binder) installMutationObserver(g *goja.Object) {
 			// that omits the (redundant-seeming) explicit flag.
 			reg.attributes = optBool(opts, "attributes") || optPresent(opts, "attributeOldValue") || optPresent(opts, "attributeFilter")
 			b.mutationObservers = append(b.mutationObservers, reg)
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
-		o.Set("unobserve", func(fc goja.FunctionCall) goja.Value {
+		o.Set("unobserve", func(fc jsvm.FunctionCall) jsvm.Value {
 			target := b.node(fc.Argument(0))
 			b.removeMutationObserver(reg, target)
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
-		o.Set("disconnect", func(goja.FunctionCall) goja.Value {
+		o.Set("disconnect", func(jsvm.FunctionCall) jsvm.Value {
 			b.removeMutationObserver(reg, nil)
 			reg.pending = nil
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
-		o.Set("takeRecords", func(goja.FunctionCall) goja.Value {
+		o.Set("takeRecords", func(jsvm.FunctionCall) jsvm.Value {
 			recs := reg.pending
 			reg.pending = nil
 			return b.recordsArray(recs)
@@ -114,7 +114,7 @@ func (b *binder) removeMutationObserver(reg *mutationObserverReg, target *dom.No
 
 // optBool reads a boolean option, defaulting to false when opts is nil or
 // the key is absent — matching MutationObserverInit's own all-optional shape.
-func optBool(opts *goja.Object, name string) bool {
+func optBool(opts *jsvm.Object, name string) bool {
 	if opts == nil {
 		return false
 	}
@@ -126,22 +126,22 @@ func optBool(opts *goja.Object, name string) bool {
 // optBool's true/false — the DOM standard's implicit-attributes:true rule
 // (see observe's own comment above) triggers on the OPTION BEING GIVEN, not
 // on its value, so "present but false" must be told apart from "absent".
-func optPresent(opts *goja.Object, name string) bool {
+func optPresent(opts *jsvm.Object, name string) bool {
 	if opts == nil {
 		return false
 	}
 	v := opts.Get(name)
-	return v != nil && !goja.IsUndefined(v)
+	return v != nil && !jsvm.IsUndefined(v)
 }
 
 // optStringList reads a string-array option (attributeFilter), or nil when
 // opts is nil, the key is absent, or the value isn't array-shaped.
-func optStringList(opts *goja.Object, name string) []string {
+func optStringList(opts *jsvm.Object, name string) []string {
 	if opts == nil {
 		return nil
 	}
 	v := opts.Get(name)
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+	if v == nil || jsvm.IsUndefined(v) || jsvm.IsNull(v) {
 		return nil
 	}
 	arr, ok := v.Export().([]interface{})
@@ -243,12 +243,12 @@ func (b *binder) scheduleObserverCallback(reg *mutationObserverReg) {
 		if len(recs) == 0 || reg.callback == nil {
 			return
 		}
-		b.callSafely(reg.callback, goja.Undefined(), b.recordsArray(recs), reg.self)
+		b.callSafely(reg.callback, jsvm.Undefined(), b.recordsArray(recs), reg.self)
 	})})
 }
 
 // recordsArray builds a JS array from queued MutationRecord objects.
-func (b *binder) recordsArray(recs []goja.Value) goja.Value {
+func (b *binder) recordsArray(recs []jsvm.Value) jsvm.Value {
 	vals := make([]interface{}, len(recs))
 	for i, r := range recs {
 		vals[i] = r
@@ -260,24 +260,24 @@ func (b *binder) recordsArray(recs []goja.Value) goja.Value {
 // are left null: matching them correctly around AppendChild's own
 // detach-then-reinsert semantics added real complexity no observed real-world
 // caller (including unit.js's own sentinel pattern) actually reads.
-func (b *binder) newMutationRecord(kind string, target *dom.Node, added, removed []*dom.Node, attrName string, oldVal *string) *goja.Object {
+func (b *binder) newMutationRecord(kind string, target *dom.Node, added, removed []*dom.Node, attrName string, oldVal *string) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("type", kind)
 	o.Set("target", b.wrap(target))
 	o.Set("addedNodes", b.wrapList(added))
 	o.Set("removedNodes", b.wrapList(removed))
-	o.Set("previousSibling", goja.Null())
-	o.Set("nextSibling", goja.Null())
+	o.Set("previousSibling", jsvm.Null())
+	o.Set("nextSibling", jsvm.Null())
 	if attrName != "" {
 		o.Set("attributeName", attrName)
 	} else {
-		o.Set("attributeName", goja.Null())
+		o.Set("attributeName", jsvm.Null())
 	}
-	o.Set("attributeNamespace", goja.Null())
+	o.Set("attributeNamespace", jsvm.Null())
 	if oldVal != nil {
 		o.Set("oldValue", *oldVal)
 	} else {
-		o.Set("oldValue", goja.Null())
+		o.Set("oldValue", jsvm.Null())
 	}
 	return o
 }

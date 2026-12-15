@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // Requested directly by go-wasmcontainers (engine#342 fallout), confirmed
@@ -30,28 +30,28 @@ import (
 // Promise of the content, matching every other synchronous-under-the-hood
 // Promise this engine returns (see fetch()'s own doc comment) — provided
 // for spec completeness, since nothing in the confirmed use case calls it.
-func (b *binder) newBlob(call goja.ConstructorCall) *goja.Object {
+func (b *binder) newBlob(call jsvm.ConstructorCall) *jsvm.Object {
 	var sb strings.Builder
-	if arr, ok := call.Argument(0).(*goja.Object); ok && arr.ClassName() == "Array" {
+	if arr, ok := call.Argument(0).(*jsvm.Object); ok && arr.ClassName() == "Array" {
 		length := int(arr.Get("length").ToInteger())
 		for i := 0; i < length; i++ {
 			sb.WriteString(arr.Get(fmt.Sprint(i)).String())
 		}
 	}
 	typ := ""
-	if opts, ok := call.Argument(1).(*goja.Object); ok {
-		if t := opts.Get("type"); t != nil && !goja.IsUndefined(t) {
+	if opts, ok := call.Argument(1).(*jsvm.Object); ok {
+		if t := opts.Get("type"); t != nil && !jsvm.IsUndefined(t) {
 			typ = strings.ToLower(t.String())
 		}
 	}
 	data := []byte(sb.String())
 	o := b.vm.NewObject()
-	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue("Blob"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue("Blob"), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	o.Set("size", b.vm.ToValue(len(data)))
 	o.Set("type", b.vm.ToValue(typ))
-	o.Set("text", func(goja.FunctionCall) goja.Value { return b.resolved(b.vm.ToValue(string(data))) })
+	o.Set("text", func(jsvm.FunctionCall) jsvm.Value { return b.resolved(b.vm.ToValue(string(data))) })
 	if b.blobs == nil {
-		b.blobs = map[*goja.Object][]byte{}
+		b.blobs = map[*jsvm.Object][]byte{}
 	}
 	b.blobs[o] = data
 	return o
@@ -63,11 +63,11 @@ func (b *binder) newBlob(call goja.ConstructorCall) *goja.Object {
 // install() and every Worker's installWorkerGlobals, since both need
 // identical behaviour, each scoped to its OWN binder (see blobURLs' own
 // doc comment in js.go for why this is never a package-level registry).
-func (b *binder) installURL(g *goja.Object) {
-	var ctorVal goja.Value = b.urlConstructor()
-	if ctorObj, ok := ctorVal.(*goja.Object); ok {
-		ctorObj.Set("createObjectURL", func(call goja.FunctionCall) goja.Value {
-			obj, _ := call.Argument(0).(*goja.Object)
+func (b *binder) installURL(g *jsvm.Object) {
+	var ctorVal jsvm.Value = b.urlConstructor()
+	if ctorObj, ok := ctorVal.(*jsvm.Object); ok {
+		ctorObj.Set("createObjectURL", func(call jsvm.FunctionCall) jsvm.Value {
+			obj, _ := call.Argument(0).(*jsvm.Object)
 			data, ok := b.blobs[obj]
 			if !ok {
 				panic(b.vm.NewTypeError("URL.createObjectURL: argument is not a Blob"))
@@ -79,13 +79,13 @@ func (b *binder) installURL(g *goja.Object) {
 			b.blobURLs[u] = data
 			return b.vm.ToValue(u)
 		})
-		ctorObj.Set("revokeObjectURL", func(call goja.FunctionCall) goja.Value {
+		ctorObj.Set("revokeObjectURL", func(call jsvm.FunctionCall) jsvm.Value {
 			delete(b.blobURLs, call.Argument(0).String())
-			return goja.Undefined()
+			return jsvm.Undefined()
 		})
 	}
 	g.Set("URL", ctorVal)
-	g.Set("Blob", func(call goja.ConstructorCall) *goja.Object { return b.newBlob(call) })
+	g.Set("Blob", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newBlob(call) })
 }
 
 // newBlobURL mints a unique blob: URL (File API §8: "blob:" + the

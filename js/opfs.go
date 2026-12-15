@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // defaultMaxOPFSBytes bounds a single origin's OPFS tree when
@@ -193,8 +193,8 @@ func opfsUnlock(path string) {
 // rather than hand-building a lookalike object, so `e instanceof
 // DOMException` holds for an OPFS-thrown error exactly as it would for any
 // other DOMException a script constructs itself.
-func (b *binder) domException(name, message string) goja.Value {
-	if ctor, ok := b.vm.Get("DOMException").(*goja.Object); ok {
+func (b *binder) domException(name, message string) jsvm.Value {
+	if ctor, ok := b.vm.Get("DOMException").(*jsvm.Object); ok {
 		if v, err := b.vm.New(ctor, b.vm.ToValue(message), b.vm.ToValue(name)); err == nil {
 			return v
 		}
@@ -202,33 +202,34 @@ func (b *binder) domException(name, message string) goja.Value {
 	return b.vm.NewTypeError(name + ": " + message)
 }
 
-// bufferSourceBytes returns the real, zero-copy backing slice an ArrayBuffer
-// or a TypedArray/DataView VIEW over one actually wraps (goja's own
-// ArrayBuffer.Bytes(), the same zero-copy mechanism wasm.go's
-// wrapWasmMemory and atomics.go's wrapSharedArrayBuffer both rely on) — so
-// FileSystemSyncAccessHandle.read() writing into the returned slice is
-// immediately visible through the script's own view, exactly as the spec's
-// in-place copy is, with no intermediate Go-side buffer to keep in sync.
+// bufferSourceBytes returns the bytes an ArrayBuffer, or a TypedArray/
+// DataView VIEW over one, holds (jsvm.ArrayBuffer.Bytes): the buffer's own
+// memory when Go made it, as wasm.go's wrapWasmMemory and atomics.go's
+// wrapSharedArrayBuffer do, and otherwise a copy that is written back when
+// the host function that asked returns — so what
+// FileSystemSyncAccessHandle.read() writes into the returned slice is in
+// the script's own view by the time read() has returned, as the spec's
+// in-place copy is.
 // Reuses clone.go's own isTypedArrayOrDataViewKind table to recognise a view
 // by its constructor name, the same check that table already backs for
 // postMessage.
-func bufferSourceBytes(v goja.Value) ([]byte, bool) {
-	obj, ok := v.(*goja.Object)
+func bufferSourceBytes(v jsvm.Value) ([]byte, bool) {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return nil, false
 	}
-	if ab, ok := obj.Export().(goja.ArrayBuffer); ok {
+	if ab, ok := obj.Export().(jsvm.ArrayBuffer); ok {
 		return ab.Bytes(), true
 	}
-	ctor, _ := obj.Get("constructor").(*goja.Object)
+	ctor, _ := obj.Get("constructor").(*jsvm.Object)
 	if ctor == nil || !isTypedArrayOrDataViewKind(ctor.Get("name").String()) {
 		return nil, false
 	}
-	bufObj, _ := obj.Get("buffer").(*goja.Object)
+	bufObj, _ := obj.Get("buffer").(*jsvm.Object)
 	if bufObj == nil {
 		return nil, false
 	}
-	ab, ok := bufObj.Export().(goja.ArrayBuffer)
+	ab, ok := bufObj.Export().(jsvm.ArrayBuffer)
 	if !ok {
 		return nil, false
 	}
@@ -243,13 +244,13 @@ func bufferSourceBytes(v goja.Value) ([]byte, bool) {
 
 // readWriteAt reads FileSystemReadWriteOptions.at, returning def (meaning
 // "use the handle's own cursor") when v carries no object or no `at`.
-func readWriteAt(v goja.Value, def int64) int64 {
-	obj, ok := v.(*goja.Object)
+func readWriteAt(v jsvm.Value, def int64) int64 {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return def
 	}
 	at := obj.Get("at")
-	if at == nil || goja.IsUndefined(at) {
+	if at == nil || jsvm.IsUndefined(at) {
 		return def
 	}
 	n := at.ToInteger()
@@ -265,10 +266,10 @@ func readWriteAt(v goja.Value, def int64) int64 {
 // EnableDoneSignal) rather than installing a function that always rejects:
 // a script's own `'getDirectory' in navigator.storage` feature-detects
 // correctly either way.
-func (b *binder) newStorageManager() goja.Value {
+func (b *binder) newStorageManager() jsvm.Value {
 	o := b.vm.NewObject()
 	if b.opt.OPFSRoot != "" {
-		o.Set("getDirectory", func(call goja.FunctionCall) goja.Value {
+		o.Set("getDirectory", func(call jsvm.FunctionCall) jsvm.Value {
 			promise, resolve, reject := b.vm.NewPromise()
 			dir, err := b.opfsOriginDir()
 			if err != nil {
@@ -288,17 +289,17 @@ func (b *binder) newStorageManager() goja.Value {
 // subtree is always accounted against the ORIGIN's total, not this
 // directory's own, matching the spec's own per-origin (not per-directory)
 // quota model.
-func (b *binder) newDirectoryHandle(path, originDir, name string) *goja.Object {
+func (b *binder) newDirectoryHandle(path, originDir, name string) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("kind", "directory")
 	o.Set("name", name)
-	o.Set("getFileHandle", func(call goja.FunctionCall) goja.Value {
+	o.Set("getFileHandle", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.opfsGetEntry(path, originDir, call, false)
 	})
-	o.Set("getDirectoryHandle", func(call goja.FunctionCall) goja.Value {
+	o.Set("getDirectoryHandle", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.opfsGetEntry(path, originDir, call, true)
 	})
-	o.Set("removeEntry", func(call goja.FunctionCall) goja.Value {
+	o.Set("removeEntry", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.opfsRemoveEntry(path, originDir, call)
 	})
 	return o
@@ -309,12 +310,12 @@ func (b *binder) newDirectoryHandle(path, originDir, name string) *goja.Object {
 // so a handle obtained from the main document's own navigator.storage simply
 // has no such method, matching a real browser exactly rather than throwing a
 // bespoke error.
-func (b *binder) newFileHandle(path, originDir, name string) *goja.Object {
+func (b *binder) newFileHandle(path, originDir, name string) *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("kind", "file")
 	o.Set("name", name)
 	if b.isWorker {
-		o.Set("createSyncAccessHandle", func(call goja.FunctionCall) goja.Value {
+		o.Set("createSyncAccessHandle", func(call jsvm.FunctionCall) jsvm.Value {
 			return b.opfsCreateSyncAccessHandle(path, originDir)
 		})
 	}
@@ -326,9 +327,9 @@ func (b *binder) newFileHandle(path, originDir, name string) *goja.Object {
 // the name, then look up or (if create is set) create the child, rejecting
 // with TypeMismatchError when an entry of the OTHER kind already owns that
 // name.
-func (b *binder) opfsGetEntry(parentDir, originDir string, call goja.FunctionCall, wantDir bool) goja.Value {
+func (b *binder) opfsGetEntry(parentDir, originDir string, call jsvm.FunctionCall, wantDir bool) jsvm.Value {
 	name := call.Argument(0).String()
-	opts, _ := call.Argument(1).(*goja.Object)
+	opts, _ := call.Argument(1).(*jsvm.Object)
 	create := optBool(opts, "create")
 	promise, resolve, reject := b.vm.NewPromise()
 	if opfsInvalidName(name) {
@@ -370,9 +371,9 @@ func (b *binder) opfsGetEntry(parentDir, originDir string, call goja.FunctionCal
 // non-empty directory without recursive rejects with
 // InvalidModificationError; the removed subtree's bytes are given back to
 // the origin's quota ledger (a shrink/delete, so opfsReserve never fails).
-func (b *binder) opfsRemoveEntry(parentDir, originDir string, call goja.FunctionCall) goja.Value {
+func (b *binder) opfsRemoveEntry(parentDir, originDir string, call jsvm.FunctionCall) jsvm.Value {
 	name := call.Argument(0).String()
-	opts, _ := call.Argument(1).(*goja.Object)
+	opts, _ := call.Argument(1).(*jsvm.Object)
 	recursive := optBool(opts, "recursive")
 	promise, resolve, reject := b.vm.NewPromise()
 	if opfsInvalidName(name) {
@@ -407,7 +408,7 @@ func (b *binder) opfsRemoveEntry(parentDir, originDir string, call goja.Function
 		return b.vm.ToValue(promise)
 	}
 	opfsReserve(originDir, -freed, -1)
-	_ = resolve(goja.Undefined())
+	_ = resolve(jsvm.Undefined())
 	return b.vm.ToValue(promise)
 }
 
@@ -589,7 +590,7 @@ func (h *opfsAccessHandle) close() {
 // take the exclusive lock first (NoModificationAllowedError if another
 // handle already holds it), then open — never the other order, so a failed
 // open cannot leave a lock nobody will ever release.
-func (b *binder) opfsCreateSyncAccessHandle(path, originDir string) goja.Value {
+func (b *binder) opfsCreateSyncAccessHandle(path, originDir string) jsvm.Value {
 	promise, resolve, reject := b.vm.NewPromise()
 	if !opfsTryLock(path) {
 		_ = reject(b.domException("NoModificationAllowedError", "a sync access handle is already open for this file"))
@@ -612,7 +613,7 @@ func (b *binder) opfsCreateSyncAccessHandle(path, originDir string) goja.Value {
 // every other binder method in this package already use — rather than
 // returning one, since none of these six methods are spec'd to return a
 // rejected promise.
-func (b *binder) wrapAccessHandle(h *opfsAccessHandle) *goja.Object {
+func (b *binder) wrapAccessHandle(h *opfsAccessHandle) *jsvm.Object {
 	throwFor := func(err error) {
 		var qe *opfsQuotaError
 		if errors.As(err, &qe) {
@@ -621,7 +622,7 @@ func (b *binder) wrapAccessHandle(h *opfsAccessHandle) *goja.Object {
 		panic(b.domException("InvalidStateError", err.Error()))
 	}
 	o := b.vm.NewObject()
-	o.Set("read", func(call goja.FunctionCall) goja.Value {
+	o.Set("read", func(call jsvm.FunctionCall) jsvm.Value {
 		buf, ok := bufferSourceBytes(call.Argument(0))
 		if !ok {
 			panic(b.vm.NewTypeError("read: expected an ArrayBuffer or a typed array/DataView view"))
@@ -632,7 +633,7 @@ func (b *binder) wrapAccessHandle(h *opfsAccessHandle) *goja.Object {
 		}
 		return b.vm.ToValue(int64(n))
 	})
-	o.Set("write", func(call goja.FunctionCall) goja.Value {
+	o.Set("write", func(call jsvm.FunctionCall) jsvm.Value {
 		buf, ok := bufferSourceBytes(call.Argument(0))
 		if !ok {
 			panic(b.vm.NewTypeError("write: expected an ArrayBuffer or a typed array/DataView view"))
@@ -643,28 +644,28 @@ func (b *binder) wrapAccessHandle(h *opfsAccessHandle) *goja.Object {
 		}
 		return b.vm.ToValue(int64(n))
 	})
-	o.Set("truncate", func(call goja.FunctionCall) goja.Value {
+	o.Set("truncate", func(call jsvm.FunctionCall) jsvm.Value {
 		if err := h.truncate(call.Argument(0).ToInteger()); err != nil {
 			throwFor(err)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("getSize", func(call goja.FunctionCall) goja.Value {
+	o.Set("getSize", func(call jsvm.FunctionCall) jsvm.Value {
 		n, err := h.getSize()
 		if err != nil {
 			throwFor(err)
 		}
 		return b.vm.ToValue(n)
 	})
-	o.Set("flush", func(call goja.FunctionCall) goja.Value {
+	o.Set("flush", func(call jsvm.FunctionCall) jsvm.Value {
 		if err := h.flush(); err != nil {
 			throwFor(err)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	o.Set("close", func(call goja.FunctionCall) goja.Value {
+	o.Set("close", func(call jsvm.FunctionCall) jsvm.Value {
 		h.close()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	return o
 }

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // urlState is what a URL object stands for: the parsed URL, and its
@@ -20,17 +20,17 @@ import (
 type urlState struct {
 	u      *url.URL
 	pairs  *[]kvPair
-	params *goja.Object
+	params *jsvm.Object
 }
 
 // urlConstructor is the URL global: `new URL(url, base)` and the statics
 // canParse and parse. The object it makes keeps its urlState under a
 // symbol no script has, and the members live on URL.prototype, where a
 // script looks for them (`"searchParams" in URL.prototype`).
-func (b *binder) urlConstructor() *goja.Object {
-	key := goja.NewSymbol("url")
-	state := func(this goja.Value) *urlState {
-		if o, ok := this.(*goja.Object); ok {
+func (b *binder) urlConstructor() *jsvm.Object {
+	key := jsvm.NewSymbol("url")
+	state := func(this jsvm.Value) *urlState {
+		if o, ok := this.(*jsvm.Object); ok {
 			if v := o.GetSymbol(key); v != nil {
 				if st, ok := v.Export().(*urlState); ok {
 					return st
@@ -39,34 +39,34 @@ func (b *binder) urlConstructor() *goja.Object {
 		}
 		panic(b.vm.NewTypeError("Illegal invocation"))
 	}
-	parse := func(call interface{ Argument(int) goja.Value }) (*url.URL, bool) {
+	parse := func(call interface{ Argument(int) jsvm.Value }) (*url.URL, bool) {
 		base, hasBase := "", false
-		if v := call.Argument(1); !goja.IsUndefined(v) {
+		if v := call.Argument(1); !jsvm.IsUndefined(v) {
 			base, hasBase = v.String(), true
 		}
 		return parseURL(call.Argument(0).String(), base, hasBase)
 	}
-	ctor := b.vm.ToValue(func(call goja.ConstructorCall) *goja.Object {
+	ctor := b.vm.ToValue(func(call jsvm.ConstructorCall) *jsvm.Object {
 		u, ok := parse(call)
 		if !ok {
 			panic(b.vm.NewTypeError("Failed to construct 'URL': Invalid URL"))
 		}
-		_ = call.This.DefineDataPropertySymbol(key, b.vm.ToValue(&urlState{u: u}), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = call.This.DefineDataPropertySymbol(key, b.vm.ToValue(&urlState{u: u}), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagFalse)
 		return call.This
 	}).ToObject(b.vm)
 	proto := ctor.Get("prototype").ToObject(b.vm)
 
-	ctor.Set("canParse", func(call goja.FunctionCall) goja.Value {
+	ctor.Set("canParse", func(call jsvm.FunctionCall) jsvm.Value {
 		_, ok := parse(call)
 		return b.vm.ToValue(ok)
 	})
-	ctor.Set("parse", func(call goja.FunctionCall) goja.Value {
+	ctor.Set("parse", func(call jsvm.FunctionCall) jsvm.Value {
 		u, ok := parse(call)
 		if !ok {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		o := b.vm.CreateObject(proto)
-		_ = o.DefineDataPropertySymbol(key, b.vm.ToValue(&urlState{u: u}), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = o.DefineDataPropertySymbol(key, b.vm.ToValue(&urlState{u: u}), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagFalse)
 		return o
 	})
 
@@ -74,19 +74,19 @@ func (b *binder) urlConstructor() *goja.Object {
 	// set, when the member can be written, changes it and brings the
 	// searchParams along.
 	member := func(name string, get func(*url.URL) string, set func(*url.URL, string)) {
-		getter := b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		getter := b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 			return b.vm.ToValue(get(state(call.This).u))
 		})
-		var setter goja.Value
+		var setter jsvm.Value
 		if set != nil {
-			setter = b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			setter = b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 				st := state(call.This)
 				set(st.u, call.Argument(0).String())
 				st.queryChanged()
-				return goja.Undefined()
+				return jsvm.Undefined()
 			})
 		}
-		_ = proto.DefineAccessorProperty(name, getter, setter, goja.FLAG_TRUE, goja.FLAG_TRUE)
+		_ = proto.DefineAccessorProperty(name, getter, setter, jsvm.FlagTrue, jsvm.FlagTrue)
 	}
 	member("href", (*url.URL).String, func(u *url.URL, v string) {
 		parsed, ok := parseURL(v, "", false)
@@ -125,7 +125,7 @@ func (b *binder) urlConstructor() *goja.Object {
 	member("hash", func(u *url.URL) string { return withPrefix("#", u.EscapedFragment()) }, func(u *url.URL, v string) {
 		setURLFragment(u, strings.TrimPrefix(v, "#"))
 	})
-	_ = proto.DefineAccessorProperty("searchParams", b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+	_ = proto.DefineAccessorProperty("searchParams", b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 		st := state(call.This)
 		if st.params == nil {
 			pairs := decodeSearchParams(st.u.RawQuery)
@@ -136,8 +136,8 @@ func (b *binder) urlConstructor() *goja.Object {
 			})
 		}
 		return st.params
-	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
-	href := func(call goja.FunctionCall) goja.Value {
+	}), nil, jsvm.FlagTrue, jsvm.FlagTrue)
+	href := func(call jsvm.FunctionCall) jsvm.Value {
 		return b.vm.ToValue(state(call.This).u.String())
 	}
 	proto.Set("toString", href)

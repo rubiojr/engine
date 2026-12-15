@@ -6,8 +6,8 @@ package js
 import (
 	"strings"
 
-	"github.com/dop251/goja"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // defineIframe adds contentDocument/contentWindow to an <iframe> element
@@ -27,19 +27,19 @@ import (
 // RenderDocument call) by the time a parent script ever gets to read this,
 // so mutating the returned document changes real nodes but triggers no
 // re-render of the iframe's own visible bitmap this round, and there is no
-// second, still-running goja.Runtime on the other end to call into — goja's
-// own documented contract ("not possible to pass object values between
-// runtimes") rules out a live bridge to one even if there were.
-func (b *binder) defineIframe(o *goja.Object, n *dom.Node) {
-	b.accessor(o, "contentDocument", func() goja.Value {
+// second, still-running jsvm.Runtime on the other end to call into — a
+// runtime's object values cannot be passed to another, which rules out a
+// live bridge to one even if there were.
+func (b *binder) defineIframe(o *jsvm.Object, n *dom.Node) {
+	b.accessor(o, "contentDocument", func() jsvm.Value {
 		if n.IframeDoc == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.contentDocument(n)
 	}, nil)
-	b.accessor(o, "contentWindow", func() goja.Value {
+	b.accessor(o, "contentWindow", func() jsvm.Value {
 		if n.IframeDoc == nil {
-			return goja.Null()
+			return jsvm.Null()
 		}
 		return b.contentWindow(n)
 	}, nil)
@@ -54,9 +54,9 @@ func (b *binder) defineIframe(o *goja.Object, n *dom.Node) {
 // check) — not a full Window (no fetch/setTimeout/addEventListener of its
 // own; there is no second running script context backing it to deliver
 // any of those against).
-func (b *binder) contentWindow(n *dom.Node) goja.Value {
+func (b *binder) contentWindow(n *dom.Node) jsvm.Value {
 	if b.iframeWin == nil {
-		b.iframeWin = map[*dom.Node]*goja.Object{}
+		b.iframeWin = map[*dom.Node]*jsvm.Object{}
 	}
 	if w, ok := b.iframeWin[n]; ok {
 		return w
@@ -84,40 +84,40 @@ func (b *binder) contentWindow(n *dom.Node) goja.Value {
 // nodes — style, textContent, attributes, classList, all of defineElement,
 // which has no b.root dependency of its own — is fully real, live DOM
 // access.
-func (b *binder) contentDocument(n *dom.Node) goja.Value {
+func (b *binder) contentDocument(n *dom.Node) jsvm.Value {
 	if b.iframeDoc == nil {
-		b.iframeDoc = map[*dom.Node]*goja.Object{}
+		b.iframeDoc = map[*dom.Node]*jsvm.Object{}
 	}
 	if d, ok := b.iframeDoc[n]; ok {
 		return d
 	}
 	root := n.IframeDoc
 	d := b.vm.NewObject()
-	b.accessor(d, "nodeType", func() goja.Value { return b.vm.ToValue(9) }, nil)
-	b.accessor(d, "documentElement", func() goja.Value { return b.wrap(dom.Find(root, "html")) }, nil)
-	b.accessor(d, "body", func() goja.Value {
+	b.accessor(d, "nodeType", func() jsvm.Value { return b.vm.ToValue(9) }, nil)
+	b.accessor(d, "documentElement", func() jsvm.Value { return b.wrap(dom.Find(root, "html")) }, nil)
+	b.accessor(d, "body", func() jsvm.Value {
 		if els := byTag(root, "body"); len(els) > 0 {
 			return b.wrap(els[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	}, nil)
-	b.accessor(d, "title", func() goja.Value { return b.vm.ToValue(dom.Title(root)) }, nil)
-	d.Set("getElementById", func(call goja.FunctionCall) goja.Value {
+	b.accessor(d, "title", func() jsvm.Value { return b.vm.ToValue(dom.Title(root)) }, nil)
+	d.Set("getElementById", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrap(byID(root, call.Argument(0).String()))
 	})
-	d.Set("querySelector", func(call goja.FunctionCall) goja.Value {
+	d.Set("querySelector", func(call jsvm.FunctionCall) jsvm.Value {
 		if got := b.query(root, call.Argument(0).String(), true); len(got) > 0 {
 			return b.wrap(got[0])
 		}
-		return goja.Null()
+		return jsvm.Null()
 	})
-	d.Set("querySelectorAll", func(call goja.FunctionCall) goja.Value {
+	d.Set("querySelectorAll", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(b.query(root, call.Argument(0).String(), false))
 	})
-	d.Set("getElementsByTagName", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementsByTagName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byTag(root, strings.ToLower(call.Argument(0).String())))
 	})
-	d.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
+	d.Set("getElementsByClassName", func(call jsvm.FunctionCall) jsvm.Value {
 		return b.wrapList(byClass(root, strings.Fields(call.Argument(0).String())))
 	})
 	b.iframeDoc[n] = d

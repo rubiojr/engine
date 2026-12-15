@@ -5,6 +5,7 @@ package js
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 const testURL = "https://ex.com/a/b?x=1&y=2#frag"
@@ -1806,6 +1807,58 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+// A script that the budget stops while it runs is the session's last
+// JavaScript: what comes after does nothing, and says so where it can,
+// rather than panic. The document stays as the scripts left it.
+func TestSessionAfterStoppedScript(t *testing.T) {
+	root, err := dom.Parse(`<html><body><button id="b"></button><script>
+		document.body.setAttribute('data-before', 'yes');
+		document.getElementById('b').addEventListener('click', function () {
+			document.body.setAttribute('data-clicked', 'yes');
+		});
+		for (;;) {}
+	</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	sess := Begin(root, Options{PageURL: testURL, Timeout: 50 * time.Millisecond, Log: func(s string) { logs = append(logs, s) }})
+	defer sess.Close()
+	sess.RunInitial()
+
+	body := dom.Find(root, "body")
+	if got := body.Attr["data-before"]; got != "yes" {
+		t.Errorf("data-before = %q, want yes: logs=%v", got, logs)
+	}
+	if res := sess.Result(); res.ScriptsFailed != 1 {
+		t.Errorf("ScriptsFailed = %d, want 1", res.ScriptsFailed)
+	}
+	if !sess.Expired() {
+		t.Error("the session's budget is not spent")
+	}
+	if sess.Dispatch(dom.Find(root, "button"), "click", EventInit{Bubbles: true, Cancelable: true}) {
+		t.Error("Dispatch reports a prevented default")
+	}
+	if _, clicked := body.Attr["data-clicked"]; clicked {
+		t.Error("a listener ran after the script was stopped")
+	}
+	if sess.RunPending() {
+		t.Error("RunPending reports that it ran something")
+	}
+	var interrupted *jsvm.InterruptedError
+	if _, err := sess.Eval("1 + 1"); !errors.As(err, &interrupted) {
+		t.Errorf("Eval: err = %v, want a *jsvm.InterruptedError", err)
+	}
+	if _, ok := sess.Done(); ok {
+		t.Error("Done reports a result")
+	}
+	for _, l := range logs {
+		if strings.Contains(l, "panic") {
+			t.Errorf("a panic was logged: %s", l)
+		}
+	}
+}
+
 func TestDrainTimerExpiry(t *testing.T) {
 	// A script schedules a timer, then burns past the budget so the drain pass
 	// sees an expired deadline and skips the queued callback.
@@ -2065,7 +2118,7 @@ func TestFetchScriptConnectError(t *testing.T) {
 // unconditional 4 MiB cap — io.ReadAll(io.LimitReader(resp.Body, limit))
 // alone cannot tell "the script was exactly this size" from "it was
 // larger and got cut off". It must now reject outright and log the real
-// cause, rather than handing goja a truncated body that then fails to
+// cause, rather than handing the VM a truncated body that then fails to
 // compile with a confusing SyntaxError naming no size limit at all.
 func TestFetchScriptRejectsBodyOverTheLimit(t *testing.T) {
 	srv := exactSizeServer(11)
@@ -2189,7 +2242,7 @@ func TestSiblingEdgeHelpers(t *testing.T) {
 // TestNilAttrBranches exercises the defensive nil-attribute paths that normal
 // parsed trees never hit (their nodes always carry an Attr map).
 func TestNilAttrBranches(t *testing.T) {
-	b := &binder{vm: goja.New()}
+	b := &binder{vm: jsvm.New()}
 	n := &dom.Node{Type: dom.Element, Tag: "x"} // Attr nil
 	b.setAttr(n, "a", "1")
 	if n.Attr["a"] != "1" {

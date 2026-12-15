@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -51,7 +51,7 @@ type BoxMetrics interface {
 	ScrollSize(n *dom.Node) (w, h float64, ok bool)
 }
 
-// Session is a live page-script execution bound to one DOM tree and one goja
+// Session is a live page-script execution bound to one DOM tree and one
 // runtime. Unlike the one-shot Run, it stays resident across layout passes: the
 // engine lays the page out, feeds the geometry in via SetMetrics, runs scripts
 // (which may read that geometry and mutate the DOM / inject <script>/<style>),
@@ -87,11 +87,11 @@ func Begin(root *dom.Node, opt Options) *Session {
 		vm:          newVM(),
 		root:        root,
 		opt:         opt,
-		cache:       map[*dom.Node]*goja.Object{},
+		cache:       map[*dom.Node]*jsvm.Object{},
 		windowNode:  &dom.Node{Type: dom.Element, Tag: "#window"},
 		docNode:     root,
 		listeners:   map[*dom.Node]map[string][]*eventListenerEntry{},
-		onHandlers:  map[*dom.Node]map[string]goja.Value{},
+		onHandlers:  map[*dom.Node]map[string]jsvm.Value{},
 		storage:     map[string]*storageArea{},
 		executed:    map[*dom.Node]bool{},
 		scrollPos:   map[*dom.Node][2]float64{},
@@ -115,7 +115,7 @@ func Begin(root *dom.Node, opt Options) *Session {
 	// One watchdog for the whole session: interrupt a runaway script once the
 	// budget is spent or the caller's context is cancelled. Stopped by Close.
 	// Also interrupts a registered ServiceWorker's own VM (a separate
-	// *goja.Runtime from b.vm, see serviceworker.go) — without this, a
+	// *jsvm.Runtime from b.vm, see serviceworker.go) — without this, a
 	// runaway SW script or listener would never be interrupted at all.
 	interrupt := func(reason string) {
 		b.vm.Interrupt(reason)
@@ -167,7 +167,7 @@ type EventInit struct {
 // Contained against a listener panic, like every other script execution
 // path in this package.
 func (s *Session) Dispatch(n *dom.Node, typ string, init EventInit) (defaultPrevented bool) {
-	var ev *goja.Object
+	var ev *jsvm.Object
 	s.guard(func() {
 		ev = s.b.newEvent(typ)
 		ev.Set("bubbles", init.Bubbles)
@@ -183,7 +183,11 @@ func (s *Session) Dispatch(n *dom.Node, typ string, init EventInit) (defaultPrev
 		}
 		s.b.dispatch(n, typ, ev)
 	})
-	return ev != nil && ev.Get("defaultPrevented").ToBoolean()
+	if ev == nil {
+		return false
+	}
+	prevented := ev.Get("defaultPrevented")
+	return prevented != nil && prevented.ToBoolean()
 }
 
 // RunInitial executes every page <script> in document order, then dispatches
@@ -218,9 +222,9 @@ func (s *Session) RunInitialScripts() {
 // several other widgets) — a real, standard, one-shot browser event that
 // never fires twice. Before this split, RunInitial fired it unconditionally
 // right after the page's CLASSIC scripts ran, before dynamic.go had even
-// bundled the page's <script type="module"> graph (goja cannot run ES modules
-// natively, so they are transpiled to one classic script and injected several
-// lines later, in settle's own module-bundling step) — so a module's own
+// bundled the page's <script type="module"> graph (modules were then
+// bundled into one classic script and injected several lines later, in
+// settle's own module-bundling step) — so a module's own
 // "load" listener always registered too late, after the one-and-only event
 // had already come and gone, and so it never ran, regardless of how fast or
 // slow that module's own network fetch was. Running the module-bundle pass
@@ -277,7 +281,7 @@ func (s *Session) Result() Result { return s.res }
 
 // Done reports whether the page has called __webengineDone (only installed
 // when Options.EnableDoneSignal is set — see install()'s own doc comment),
-// and the value it passed, converted via goja's Export the same way Eval's
+// and the value it passed, converted via Export the same way Eval's
 // own return value is. ok is always false when EnableDoneSignal was never
 // set, since the global was never installed for a page to call.
 //
@@ -285,8 +289,8 @@ func (s *Session) Result() Result { return s.res }
 // pageDone to true (window.go's own __webengineDone closure) sets
 // pageDoneResult in that same assignment, to call.Argument(0) — which is
 // never Go-nil, even when the page calls __webengineDone() with no
-// argument at all (goja's own FunctionCall.Argument returns Undefined(),
-// a non-nil goja.Value, for an out-of-range index).
+// argument at all (FunctionCall.Argument returns Undefined(),
+// a non-nil jsvm.Value, for an out-of-range index).
 func (s *Session) Done() (value interface{}, ok bool) {
 	if !s.b.pageDone {
 		return nil, false
@@ -317,7 +321,7 @@ func (s *Session) Expired() bool { return s.b.expired() }
 func (s *Session) CrossOriginIsolated() bool { return s.b.opt.CrossOriginIsolated }
 
 // Eval runs code in this session's JS runtime and returns its value,
-// converted to a plain Go value via goja's Export (string, float64, bool,
+// converted to a plain Go value via Export (string, int64, float64, bool,
 // nil, []interface{}, map[string]interface{}, ...). It exists for a host
 // that needs to read a page's own JS-side state back out — e.g. a
 // conformance harness reading testharness.js's own PASS/FAIL results —
@@ -325,7 +329,9 @@ func (s *Session) CrossOriginIsolated() bool { return s.b.opt.CrossOriginIsolate
 //
 // A JS-level error (a thrown exception, a syntax error) comes back as an
 // ordinary Go error; a runaway script still hits the session's own
-// watchdog like any other script, since it runs on the same runtime.
+// watchdog like any other script, since it runs on the same runtime. Once
+// the watchdog has stopped a script that was running, Eval fails with a
+// *jsvm.InterruptedError: see Options.Timeout.
 func (s *Session) Eval(code string) (v interface{}, err error) {
 	if s.done {
 		return nil, errors.New("js: session is closed")
@@ -362,7 +368,13 @@ func (s *Session) Close() {
 }
 
 // guard runs fn with a recover so no binding bug crashes the host render.
+// It does not run fn once a script was stopped while it ran: the VM runs
+// no JavaScript after that, and the binding is not to find that out one
+// missing object at a time.
 func (s *Session) guard(fn func()) {
+	if s.b.vm.Stopped() {
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			s.b.logf("panic: %v", r)

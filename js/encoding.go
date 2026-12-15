@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // installEncoding wires the TextEncoder / TextDecoder constructors. Both are
@@ -15,9 +15,9 @@ import (
 // accepted and decoded best-effort as UTF-8 rather than throwing, so hydration
 // code that constructs `new TextDecoder('utf-8')` (the common case) works and an
 // exotic label degrades instead of aborting a script.
-func (b *binder) installEncoding(g *goja.Object) {
-	g.Set("TextEncoder", func(call goja.ConstructorCall) *goja.Object { return b.newTextEncoder() })
-	g.Set("TextDecoder", func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) installEncoding(g *jsvm.Object) {
+	g.Set("TextEncoder", func(call jsvm.ConstructorCall) *jsvm.Object { return b.newTextEncoder() })
+	g.Set("TextDecoder", func(call jsvm.ConstructorCall) *jsvm.Object {
 		return b.newTextDecoder(call.Argument(0), call.Argument(1))
 	})
 }
@@ -25,17 +25,17 @@ func (b *binder) installEncoding(g *goja.Object) {
 // newTextEncoder builds a TextEncoder whose encode() returns a Uint8Array of the
 // string's UTF-8 bytes and whose encodeInto() writes into a caller-supplied
 // Uint8Array, reporting {read, written} per spec.
-func (b *binder) newTextEncoder() *goja.Object {
+func (b *binder) newTextEncoder() *jsvm.Object {
 	o := b.vm.NewObject()
 	o.Set("encoding", "utf-8")
-	o.Set("encode", func(call goja.FunctionCall) goja.Value {
+	o.Set("encode", func(call jsvm.FunctionCall) jsvm.Value {
 		s := ""
-		if a := call.Argument(0); !goja.IsUndefined(a) {
+		if a := call.Argument(0); !jsvm.IsUndefined(a) {
 			s = a.String()
 		}
 		return b.newUint8Array([]byte(s))
 	})
-	o.Set("encodeInto", func(call goja.FunctionCall) goja.Value {
+	o.Set("encodeInto", func(call jsvm.FunctionCall) jsvm.Value {
 		src := call.Argument(0).String()
 		dst, ok := b.viewMutableBytes(call.Argument(1))
 		res := b.vm.NewObject()
@@ -68,16 +68,16 @@ func (b *binder) newTextEncoder() *goja.Object {
 // newTextDecoder builds a TextDecoder for the given label (default utf-8). It
 // honours fatal:false leniency (invalid bytes become U+FFFD via Go's decoder)
 // and the ignoreBOM option.
-func (b *binder) newTextDecoder(labelV, optsV goja.Value) *goja.Object {
+func (b *binder) newTextDecoder(labelV, optsV jsvm.Value) *jsvm.Object {
 	label := "utf-8"
-	if !goja.IsUndefined(labelV) && !goja.IsNull(labelV) {
+	if !jsvm.IsUndefined(labelV) && !jsvm.IsNull(labelV) {
 		if s := strings.TrimSpace(strings.ToLower(labelV.String())); s != "" {
 			label = s
 		}
 	}
 	ignoreBOM := false
-	if opts, ok := optsV.(*goja.Object); ok {
-		if v := opts.Get("ignoreBOM"); v != nil && !goja.IsUndefined(v) {
+	if opts, ok := optsV.(*jsvm.Object); ok {
+		if v := opts.Get("ignoreBOM"); v != nil && !jsvm.IsUndefined(v) {
 			ignoreBOM = v.ToBoolean()
 		}
 	}
@@ -86,9 +86,9 @@ func (b *binder) newTextDecoder(labelV, optsV goja.Value) *goja.Object {
 	o.Set("encoding", normalizeEncodingLabel(label))
 	o.Set("fatal", false)
 	o.Set("ignoreBOM", ignoreBOM)
-	o.Set("decode", func(call goja.FunctionCall) goja.Value {
+	o.Set("decode", func(call jsvm.FunctionCall) jsvm.Value {
 		a := call.Argument(0)
-		if goja.IsUndefined(a) || goja.IsNull(a) {
+		if jsvm.IsUndefined(a) || jsvm.IsNull(a) {
 			return b.vm.ToValue("")
 		}
 		data, ok := b.bufferSourceBytes(a)

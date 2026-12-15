@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dop251/goja"
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/go-widgets/painter"
 )
 
@@ -25,27 +25,27 @@ import (
 // confirmed trigger yet: stroke()/strokeStyle, gradients/patterns,
 // drawImage, getImageData/putImageData/toDataURL, save/restore, transforms
 // (translate/scale/rotate), and text.
-func (b *binder) defineCanvas(o *goja.Object, n *dom.Node) {
+func (b *binder) defineCanvas(o *jsvm.Object, n *dom.Node) {
 	b.accessor(o, "width",
-		func() goja.Value { return b.vm.ToValue(canvasWidth(n)) },
-		func(v goja.Value) { b.setCanvasDim(n, "width", int(v.ToInteger())) })
+		func() jsvm.Value { return b.vm.ToValue(canvasWidth(n)) },
+		func(v jsvm.Value) { b.setCanvasDim(n, "width", int(v.ToInteger())) })
 	b.accessor(o, "height",
-		func() goja.Value { return b.vm.ToValue(canvasHeight(n)) },
-		func(v goja.Value) { b.setCanvasDim(n, "height", int(v.ToInteger())) })
+		func() jsvm.Value { return b.vm.ToValue(canvasHeight(n)) },
+		func(v jsvm.Value) { b.setCanvasDim(n, "height", int(v.ToInteger())) })
 
-	o.Set("getContext", func(call goja.FunctionCall) goja.Value {
+	o.Set("getContext", func(call jsvm.FunctionCall) jsvm.Value {
 		if call.Argument(0).String() != "2d" {
 			// Every OTHER context type (webgl, webgl2, bitmaprenderer, …) is
 			// a real, named "not supported" outcome per the HTML Standard's
 			// own getContext algorithm — null, never a thrown error.
-			return goja.Null()
+			return jsvm.Null()
 		}
 		if ctx, ok := b.canvasCtx[n]; ok {
 			return ctx
 		}
 		ctx := b.newCanvas2D(n)
 		if b.canvasCtx == nil {
-			b.canvasCtx = map[*dom.Node]*goja.Object{}
+			b.canvasCtx = map[*dom.Node]*jsvm.Object{}
 		}
 		b.canvasCtx[n] = ctx
 		return ctx
@@ -92,7 +92,7 @@ func (b *binder) setCanvasDim(n *dom.Node, name string, v int) {
 // pixel buffer, lazily allocated at its CURRENT width/height the first time
 // anything is drawn — matching a real browser's "the bitmap exists once you
 // ask for a context," not before.
-func (b *binder) newCanvas2D(n *dom.Node) *goja.Object {
+func (b *binder) newCanvas2D(n *dom.Node) *jsvm.Object {
 	ctx := b.vm.NewObject()
 	path := painter.NewPath()
 	fillColor := css.Color{A: 255} // opaque black: the spec's own fillStyle default
@@ -114,43 +114,43 @@ func (b *binder) newCanvas2D(n *dom.Node) *goja.Object {
 		return painter.NewPixelPainter(n.CanvasPixels, w, h)
 	}
 
-	ctx.Set("beginPath", func(goja.FunctionCall) goja.Value {
+	ctx.Set("beginPath", func(jsvm.FunctionCall) jsvm.Value {
 		path = painter.NewPath()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("closePath", func(goja.FunctionCall) goja.Value {
+	ctx.Set("closePath", func(jsvm.FunctionCall) jsvm.Value {
 		path.Close()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("moveTo", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("moveTo", func(call jsvm.FunctionCall) jsvm.Value {
 		path.MoveTo(call.Argument(0).ToFloat(), call.Argument(1).ToFloat())
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("lineTo", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("lineTo", func(call jsvm.FunctionCall) jsvm.Value {
 		path.LineTo(call.Argument(0).ToFloat(), call.Argument(1).ToFloat())
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("rect", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("rect", func(call jsvm.FunctionCall) jsvm.Value {
 		x, y := call.Argument(0).ToFloat(), call.Argument(1).ToFloat()
 		w, h := call.Argument(2).ToFloat(), call.Argument(3).ToFloat()
 		path.MoveTo(x, y).LineTo(x+w, y).LineTo(x+w, y+h).LineTo(x, y+h).Close()
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("arc", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("arc", func(call jsvm.FunctionCall) jsvm.Value {
 		cx, cy := call.Argument(0).ToFloat(), call.Argument(1).ToFloat()
 		r := call.Argument(2).ToFloat()
 		start, end := call.Argument(3).ToFloat(), call.Argument(4).ToFloat()
 		ccw := call.Argument(5).ToBoolean()
 		arcToBezier(path, cx, cy, r, start, end, ccw)
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("fill", func(goja.FunctionCall) goja.Value {
+	ctx.Set("fill", func(jsvm.FunctionCall) jsvm.Value {
 		if pp := ensure(); pp != nil {
 			pp.FillPath(path, painterRGBA(fillColor), painter.NonZero)
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("fillRect", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("fillRect", func(call jsvm.FunctionCall) jsvm.Value {
 		if pp := ensure(); pp != nil {
 			r := painter.Rect{
 				X: int(call.Argument(0).ToFloat()), Y: int(call.Argument(1).ToFloat()),
@@ -158,24 +158,24 @@ func (b *binder) newCanvas2D(n *dom.Node) *goja.Object {
 			}
 			pp.FillRect(r, painterRGBA(fillColor))
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
-	ctx.Set("clearRect", func(call goja.FunctionCall) goja.Value {
+	ctx.Set("clearRect", func(call jsvm.FunctionCall) jsvm.Value {
 		if len(n.CanvasPixels) > 0 {
 			clearCanvasRect(n, call.Argument(0).ToFloat(), call.Argument(1).ToFloat(),
 				call.Argument(2).ToFloat(), call.Argument(3).ToFloat())
 		}
-		return goja.Undefined()
+		return jsvm.Undefined()
 	})
 	b.accessor(ctx, "fillStyle",
-		func() goja.Value { return b.vm.ToValue(fillStr) },
-		func(v goja.Value) {
+		func() jsvm.Value { return b.vm.ToValue(fillStr) },
+		func(v jsvm.Value) {
 			s := v.String()
 			if c, ok := css.ParseColor(s); ok {
 				fillColor, fillStr = c, s
 			}
 		})
-	b.accessor(ctx, "canvas", func() goja.Value { return b.wrap(n) }, nil)
+	b.accessor(ctx, "canvas", func() jsvm.Value { return b.wrap(n) }, nil)
 	return ctx
 }
 

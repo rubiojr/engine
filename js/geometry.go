@@ -6,7 +6,7 @@ package js
 import (
 	"math"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 
 	"github.com/go-webengine/engine/dom"
 )
@@ -56,7 +56,7 @@ func (b *binder) scrollSize(n *dom.Node) (int, int) {
 
 // boundingRect builds a DOMRect object for n from its laid-out geometry. An
 // unlaid-out node yields an all-zero rect (matching a display:none element).
-func (b *binder) boundingRect(n *dom.Node) goja.Value {
+func (b *binder) boundingRect(n *dom.Node) jsvm.Value {
 	x, y, w, h, ok := b.rectOf(n)
 	if !ok {
 		return b.zeroRect()
@@ -133,29 +133,29 @@ func (c *computedStyleObj) prop(name string) string {
 	return ""
 }
 
-func (c *computedStyleObj) Get(key string) goja.Value {
+func (c *computedStyleObj) Get(key string) jsvm.Value {
 	switch key {
 	case "getPropertyValue":
-		return c.b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		return c.b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 			return c.b.vm.ToValue(c.prop(call.Argument(0).String()))
 		})
 	case "getPropertyPriority":
-		return c.b.vm.ToValue(func(goja.FunctionCall) goja.Value { return c.b.vm.ToValue("") })
+		return c.b.vm.ToValue(func(jsvm.FunctionCall) jsvm.Value { return c.b.vm.ToValue("") })
 	case "setProperty", "removeProperty":
 		// getComputedStyle is read-only: these are inert no-ops.
-		return c.b.vm.ToValue(func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+		return c.b.vm.ToValue(func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
 	case "cssText":
 		return c.b.vm.ToValue("")
 	}
 	return c.b.vm.ToValue(c.prop(key))
 }
 
-func (c *computedStyleObj) Set(string, goja.Value) bool { return true } // read-only
+func (c *computedStyleObj) Set(string, jsvm.Value) bool { return true } // read-only
 func (c *computedStyleObj) Has(string) bool             { return true }
 func (c *computedStyleObj) Delete(string) bool          { return true }
 func (c *computedStyleObj) Keys() []string              { return nil }
 
 // newComputedStyle returns the getComputedStyle view for n.
-func (b *binder) newComputedStyle(n *dom.Node) goja.Value {
+func (b *binder) newComputedStyle(n *dom.Node) jsvm.Value {
 	return b.vm.NewDynamicObject(&computedStyleObj{b: b, n: n})
 }

@@ -14,20 +14,20 @@ import (
 	"hash"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 )
 
 // installCrypto wires the Web Crypto surface hydration code relies on:
 // crypto.getRandomValues, crypto.randomUUID and the async crypto.subtle
 // (digest / importKey / sign / verify). It is backed by Go's crypto/rand and
 // crypto/sha* + crypto/hmac, so it is pure-Go and CGO-free. Async methods return
-// real goja Promises that settle inline (the work is synchronous), reusing the
+// real Promises that settle inline (the work is synchronous), reusing the
 // same Promise machinery as fetch so .then reactions run on the bounded job
 // queue as the stack unwinds.
-func (b *binder) installCrypto(g *goja.Object) {
+func (b *binder) installCrypto(g *jsvm.Object) {
 	c := b.vm.NewObject()
-	c.Set("getRandomValues", func(call goja.FunctionCall) goja.Value { return b.getRandomValues(call.Argument(0)) })
-	c.Set("randomUUID", func(goja.FunctionCall) goja.Value { return b.vm.ToValue(randomUUID()) })
+	c.Set("getRandomValues", func(call jsvm.FunctionCall) jsvm.Value { return b.getRandomValues(call.Argument(0)) })
+	c.Set("randomUUID", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(randomUUID()) })
 	c.Set("subtle", b.newSubtleCrypto())
 	g.Set("crypto", c)
 }
@@ -35,7 +35,7 @@ func (b *binder) installCrypto(g *goja.Object) {
 // getRandomValues fills the passed integer TypedArray with cryptographically
 // strong random bytes and returns the SAME array, per the WebCrypto spec. It
 // throws a TypeError for a non-view argument and mirrors the 65536-byte quota.
-func (b *binder) getRandomValues(arg goja.Value) goja.Value {
+func (b *binder) getRandomValues(arg jsvm.Value) jsvm.Value {
 	region, ok := b.viewMutableBytes(arg)
 	if !ok {
 		panic(b.vm.NewTypeError("getRandomValues: argument is not an integer TypedArray"))
@@ -65,10 +65,10 @@ func randomUUID() string {
 
 // newSubtleCrypto builds the crypto.subtle object. Each method returns a real
 // Promise; the computation happens inline and the promise settles synchronously.
-func (b *binder) newSubtleCrypto() *goja.Object {
+func (b *binder) newSubtleCrypto() *jsvm.Object {
 	o := b.vm.NewObject()
 
-	o.Set("digest", func(call goja.FunctionCall) goja.Value {
+	o.Set("digest", func(call jsvm.FunctionCall) jsvm.Value {
 		name := algorithmHash(call.Argument(0))
 		data, ok := b.bufferSourceBytes(call.Argument(1))
 		if !ok {
@@ -81,7 +81,7 @@ func (b *binder) newSubtleCrypto() *goja.Object {
 		return b.resolved(b.vm.ToValue(b.vm.NewArrayBuffer(sum)))
 	})
 
-	o.Set("importKey", func(call goja.FunctionCall) goja.Value {
+	o.Set("importKey", func(call jsvm.FunctionCall) jsvm.Value {
 		// importKey(format, keyData, algorithm, extractable, keyUsages)
 		raw, ok := b.bufferSourceBytes(call.Argument(1))
 		if !ok {
@@ -100,7 +100,7 @@ func (b *binder) newSubtleCrypto() *goja.Object {
 		return b.resolved(key)
 	})
 
-	o.Set("sign", func(call goja.FunctionCall) goja.Value {
+	o.Set("sign", func(call jsvm.FunctionCall) jsvm.Value {
 		raw, hashName, ok := keyMaterial(call.Argument(1))
 		if !ok {
 			return b.rejected(b.vm.NewTypeError("sign: unsupported key"))
@@ -116,7 +116,7 @@ func (b *binder) newSubtleCrypto() *goja.Object {
 		return b.resolved(b.vm.ToValue(b.vm.NewArrayBuffer(mac)))
 	})
 
-	o.Set("verify", func(call goja.FunctionCall) goja.Value {
+	o.Set("verify", func(call jsvm.FunctionCall) jsvm.Value {
 		raw, hashName, ok := keyMaterial(call.Argument(1))
 		if !ok {
 			return b.rejected(b.vm.NewTypeError("verify: unsupported key"))
@@ -142,13 +142,13 @@ func (b *binder) newSubtleCrypto() *goja.Object {
 // algorithmObject normalises a WebCrypto algorithm argument (a string like
 // "SHA-256" or a dict like {name:"HMAC", hash:"SHA-256"}) into a plain object
 // exposing at least a name, for round-tripping onto a CryptoKey.
-func (b *binder) algorithmObject(v goja.Value) *goja.Object {
+func (b *binder) algorithmObject(v jsvm.Value) *jsvm.Object {
 	o := b.vm.NewObject()
-	if s, ok := v.(*goja.Object); ok {
-		if n := s.Get("name"); n != nil && !goja.IsUndefined(n) {
+	if s, ok := v.(*jsvm.Object); ok {
+		if n := s.Get("name"); n != nil && !jsvm.IsUndefined(n) {
 			o.Set("name", n.String())
 		}
-		if h := s.Get("hash"); h != nil && !goja.IsUndefined(h) {
+		if h := s.Get("hash"); h != nil && !jsvm.IsUndefined(h) {
 			o.Set("hash", h)
 		}
 		return o
@@ -159,20 +159,20 @@ func (b *binder) algorithmObject(v goja.Value) *goja.Object {
 
 // algorithmHash extracts the hash algorithm name from a WebCrypto algorithm
 // argument: a bare string, {name:"SHA-256"}, or {hash:"SHA-256"} / {hash:{name}}.
-func algorithmHash(v goja.Value) string {
-	obj, ok := v.(*goja.Object)
+func algorithmHash(v jsvm.Value) string {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return normalizeHash(v.String())
 	}
-	if h := obj.Get("hash"); h != nil && !goja.IsUndefined(h) {
-		if ho, ok := h.(*goja.Object); ok {
-			if n := ho.Get("name"); n != nil && !goja.IsUndefined(n) {
+	if h := obj.Get("hash"); h != nil && !jsvm.IsUndefined(h) {
+		if ho, ok := h.(*jsvm.Object); ok {
+			if n := ho.Get("name"); n != nil && !jsvm.IsUndefined(n) {
 				return normalizeHash(n.String())
 			}
 		}
 		return normalizeHash(h.String())
 	}
-	if n := obj.Get("name"); n != nil && !goja.IsUndefined(n) {
+	if n := obj.Get("name"); n != nil && !jsvm.IsUndefined(n) {
 		return normalizeHash(n.String())
 	}
 	return ""
@@ -180,13 +180,13 @@ func algorithmHash(v goja.Value) string {
 
 // keyMaterial reads the raw secret and hash name off a CryptoKey produced by
 // importKey.
-func keyMaterial(v goja.Value) (raw []byte, hashName string, ok bool) {
-	obj, isObj := v.(*goja.Object)
+func keyMaterial(v jsvm.Value) (raw []byte, hashName string, ok bool) {
+	obj, isObj := v.(*jsvm.Object)
 	if !isObj {
 		return nil, "", false
 	}
 	hx := obj.Get("__rawHex")
-	if hx == nil || goja.IsUndefined(hx) {
+	if hx == nil || jsvm.IsUndefined(hx) {
 		return nil, "", false
 	}
 	dec, err := hex.DecodeString(hx.String())
@@ -194,7 +194,7 @@ func keyMaterial(v goja.Value) (raw []byte, hashName string, ok bool) {
 		return nil, "", false
 	}
 	name := ""
-	if h := obj.Get("__hash"); h != nil && !goja.IsUndefined(h) {
+	if h := obj.Get("__hash"); h != nil && !jsvm.IsUndefined(h) {
 		name = h.String()
 	}
 	return dec, name, true
@@ -268,12 +268,12 @@ func hmacEqual(mac, candidate []byte) bool { return hmac.Equal(mac, candidate) }
 // bufferSourceBytes returns a COPY of the bytes behind a BufferSource — an
 // ArrayBuffer or any ArrayBufferView (TypedArray / DataView). It reports false
 // for anything else.
-func (b *binder) bufferSourceBytes(v goja.Value) ([]byte, bool) {
-	obj, ok := v.(*goja.Object)
+func (b *binder) bufferSourceBytes(v jsvm.Value) ([]byte, bool) {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return nil, false
 	}
-	if ab, ok := obj.Export().(goja.ArrayBuffer); ok {
+	if ab, ok := obj.Export().(jsvm.ArrayBuffer); ok {
 		return append([]byte(nil), ab.Bytes()...), true
 	}
 	region, ok := b.viewMutableBytes(v)
@@ -283,21 +283,23 @@ func (b *binder) bufferSourceBytes(v goja.Value) ([]byte, bool) {
 	return append([]byte(nil), region...), true
 }
 
-// viewMutableBytes returns the live, writable byte region an ArrayBufferView
+// viewMutableBytes returns the writable byte region an ArrayBufferView
 // spans over its backing ArrayBuffer (honouring byteOffset/byteLength), so a
-// mutation writes through to the JS-visible array. It reports false for a
+// mutation writes through to the JS-visible array: at once for a buffer over
+// Go's memory, and when the host function that asked returns for a buffer
+// JavaScript made (see jsvm.ArrayBuffer.Bytes). It reports false for a
 // non-view argument.
-func (b *binder) viewMutableBytes(v goja.Value) ([]byte, bool) {
-	obj, ok := v.(*goja.Object)
+func (b *binder) viewMutableBytes(v jsvm.Value) ([]byte, bool) {
+	obj, ok := v.(*jsvm.Object)
 	if !ok {
 		return nil, false
 	}
 	bufV := obj.Get("buffer")
-	bufObj, ok := bufV.(*goja.Object)
+	bufObj, ok := bufV.(*jsvm.Object)
 	if !ok {
 		return nil, false
 	}
-	ab, ok := bufObj.Export().(goja.ArrayBuffer)
+	ab, ok := bufObj.Export().(jsvm.ArrayBuffer)
 	if !ok {
 		return nil, false
 	}
@@ -313,12 +315,12 @@ func (b *binder) viewMutableBytes(v goja.Value) ([]byte, bool) {
 // newUint8Array wraps data in a JS Uint8Array (copying the bytes into a fresh
 // ArrayBuffer) using the runtime's own constructor so the result is a genuine
 // TypedArray with the full prototype.
-func (b *binder) newUint8Array(data []byte) goja.Value {
+func (b *binder) newUint8Array(data []byte) jsvm.Value {
 	ab := b.vm.NewArrayBuffer(append([]byte(nil), data...))
 	ctor := b.vm.GlobalObject().Get("Uint8Array")
 	obj, err := b.vm.New(ctor, b.vm.ToValue(ab))
 	if err != nil {
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 	return obj
 }

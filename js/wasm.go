@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
@@ -232,10 +232,10 @@ func (b *binder) wasmCtx() (context.Context, context.CancelFunc) {
 }
 
 // newWebAssembly builds the window.WebAssembly namespace object.
-func (b *binder) newWebAssembly() *goja.Object {
+func (b *binder) newWebAssembly() *jsvm.Object {
 	o := b.vm.NewObject()
 	b.installWasmClassIdentity(o)
-	o.Set("validate", func(call goja.FunctionCall) goja.Value {
+	o.Set("validate", func(call jsvm.FunctionCall) jsvm.Value {
 		data, ok := b.wasmBytes(call.Argument(0))
 		if !ok {
 			return b.vm.ToValue(false)
@@ -249,7 +249,7 @@ func (b *binder) newWebAssembly() *goja.Object {
 		_ = compiled.Close(ctx)
 		return b.vm.ToValue(true)
 	})
-	o.Set("compile", func(call goja.FunctionCall) goja.Value {
+	o.Set("compile", func(call jsvm.FunctionCall) jsvm.Value {
 		data, ok := b.wasmBytes(call.Argument(0))
 		if !ok {
 			return b.rejected(b.wasmError("CompileError", "compile: argument is not a BufferSource"))
@@ -262,7 +262,7 @@ func (b *binder) newWebAssembly() *goja.Object {
 		}
 		return b.resolved(b.wrapWasmModule(compiled, moduleHasSharedMemory(data)))
 	})
-	o.Set("instantiate", func(call goja.FunctionCall) goja.Value {
+	o.Set("instantiate", func(call jsvm.FunctionCall) jsvm.Value {
 		importsArg := call.Argument(1)
 		if compiled, isShared, ok := b.wasmModuleOf(call.Argument(0)); ok {
 			inst, err := b.instantiateWasm(compiled, importsArg, isShared)
@@ -291,7 +291,7 @@ func (b *binder) newWebAssembly() *goja.Object {
 		result.Set("instance", inst)
 		return b.resolved(result)
 	})
-	o.Set("compileStreaming", func(call goja.FunctionCall) goja.Value {
+	o.Set("compileStreaming", func(call jsvm.FunctionCall) jsvm.Value {
 		data, ok := b.streamingWasmBytes(call.Argument(0))
 		if !ok {
 			return b.rejected(b.wasmError("TypeError", "compileStreaming: argument did not resolve to a Response with a WebAssembly BufferSource body"))
@@ -304,7 +304,7 @@ func (b *binder) newWebAssembly() *goja.Object {
 		}
 		return b.resolved(b.wrapWasmModule(compiled, moduleHasSharedMemory(data)))
 	})
-	o.Set("instantiateStreaming", func(call goja.FunctionCall) goja.Value {
+	o.Set("instantiateStreaming", func(call jsvm.FunctionCall) jsvm.Value {
 		importsArg := call.Argument(1)
 		data, ok := b.streamingWasmBytes(call.Argument(0))
 		if !ok {
@@ -340,20 +340,20 @@ func (b *binder) newWebAssembly() *goja.Object {
 // SETTLED by the time any JS code observes them — the real HTTP GET (or
 // in-memory buffering) already happened inline before resolve() was ever
 // called (see fetch()'s own doc comment). So "await" here is a direct,
-// synchronous read of goja's own Promise.State()/Result(), not a
+// synchronous read of Promise.State()/Result(), not a
 // continuation — there is no job-queue machinery to drive, and a promise
 // that is NOT already settled (never produced by this engine's own code)
 // is correctly reported as unresolved rather than guessed at.
-func (b *binder) streamingWasmBytes(v goja.Value) ([]byte, bool) {
+func (b *binder) streamingWasmBytes(v jsvm.Value) ([]byte, bool) {
 	respVal, ok := b.awaitSettled(v)
 	if !ok {
 		return nil, false
 	}
-	resp, ok := respVal.(*goja.Object)
+	resp, ok := respVal.(*jsvm.Object)
 	if !ok {
 		return nil, false
 	}
-	arrayBuffer, ok := goja.AssertFunction(resp.Get("arrayBuffer"))
+	arrayBuffer, ok := jsvm.AssertFunction(resp.Get("arrayBuffer"))
 	if !ok {
 		return nil, false
 	}
@@ -373,16 +373,16 @@ func (b *binder) streamingWasmBytes(v goja.Value) ([]byte, bool) {
 // streamingWasmBytes' own doc comment for why that is the only kind this
 // engine ever produces); a non-Promise value is returned unchanged. ok is
 // false for a rejected promise or one that is still pending.
-func (b *binder) awaitSettled(v goja.Value) (goja.Value, bool) {
-	obj, isObj := v.(*goja.Object)
+func (b *binder) awaitSettled(v jsvm.Value) (jsvm.Value, bool) {
+	obj, isObj := v.(*jsvm.Object)
 	if !isObj {
 		return v, true
 	}
-	p, isPromise := obj.Export().(*goja.Promise)
+	p, isPromise := obj.Export().(*jsvm.Promise)
 	if !isPromise {
 		return v, true
 	}
-	if p.State() != goja.PromiseStateFulfilled {
+	if p.State() != jsvm.PromiseStateFulfilled {
 		return nil, false
 	}
 	return p.Result(), true
@@ -390,7 +390,7 @@ func (b *binder) awaitSettled(v goja.Value) (goja.Value, bool) {
 
 // wasmBytes extracts the raw module bytes from a BufferSource argument,
 // bounded by maxWasmModuleBytes.
-func (b *binder) wasmBytes(v goja.Value) ([]byte, bool) {
+func (b *binder) wasmBytes(v jsvm.Value) ([]byte, bool) {
 	data, ok := b.bufferSourceBytes(v)
 	if !ok || len(data) == 0 || int64(len(data)) > b.maxWasmModuleBytes() {
 		return nil, false
@@ -403,7 +403,7 @@ func (b *binder) wasmBytes(v goja.Value) ([]byte, bool) {
 // model the four as distinct constructable classes/prototypes (no confirmed
 // page does `instanceof WebAssembly.CompileError`), only their `.name`/
 // `.message`, the shape real error-handling code actually reads.
-func (b *binder) wasmError(name, msg string) goja.Value {
+func (b *binder) wasmError(name, msg string) jsvm.Value {
 	e := b.vm.NewGoError(errString(msg))
 	_ = e.Set("name", name)
 	_ = e.Set("message", msg)
@@ -513,7 +513,7 @@ type wasmModuleState struct {
 // comment already states no confirmed container uses them over the async
 // compile()/instantiate() — so calling either via `new` throws a clear,
 // named TypeError rather than silently doing nothing.
-func (b *binder) installWasmClassIdentity(o *goja.Object) {
+func (b *binder) installWasmClassIdentity(o *jsvm.Object) {
 	b.wasmModuleProto = b.vm.NewObject()
 	b.wasmInstanceProto = b.vm.NewObject()
 	b.wasmMemoryProto = b.vm.NewObject()
@@ -535,14 +535,14 @@ func (b *binder) installWasmClassIdentity(o *goja.Object) {
 // guest's exported memory with exactly `!(memory instanceof
 // WebAssembly.Memory)`), masked because every existing test here checked
 // Object.prototype.toString.call() instead of instanceof.
-func (b *binder) wasmMemoryCtor() goja.Value {
-	ctorVal := b.vm.ToValue(func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) wasmMemoryCtor() jsvm.Value {
+	ctorVal := b.vm.ToValue(func(call jsvm.ConstructorCall) *jsvm.Object {
 		return b.newWasmMemory(call)
 	})
-	if ctorObj, ok := ctorVal.(*goja.Object); ok {
-		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue("Memory"), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	if ctorObj, ok := ctorVal.(*jsvm.Object); ok {
+		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue("Memory"), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 		_ = ctorObj.Set("prototype", b.wasmMemoryProto)
-		_ = b.wasmMemoryProto.DefineDataProperty("constructor", ctorVal, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = b.wasmMemoryProto.DefineDataProperty("constructor", ctorVal, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagFalse)
 	}
 	return ctorVal
 }
@@ -552,15 +552,15 @@ func (b *binder) wasmMemoryCtor() goja.Value {
 // `.constructor` back-reference — the same pattern installSharedArrayBuffer
 // (atomics.go) already established for a constructor whose instances are
 // built some OTHER way than calling it directly via `new`.
-func (b *binder) wasmClassCtor(name string, proto *goja.Object) goja.Value {
-	ctor := func(call goja.ConstructorCall) *goja.Object {
+func (b *binder) wasmClassCtor(name string, proto *jsvm.Object) jsvm.Value {
+	ctor := func(call jsvm.ConstructorCall) *jsvm.Object {
 		panic(b.wasmError("TypeError", "WebAssembly."+name+": the synchronous constructor is not supported; use WebAssembly.compile/instantiate"))
 	}
 	ctorVal := b.vm.ToValue(ctor)
-	if ctorObj, ok := ctorVal.(*goja.Object); ok {
-		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue(name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	if ctorObj, ok := ctorVal.(*jsvm.Object); ok {
+		_ = ctorObj.DefineDataProperty("name", b.vm.ToValue(name), jsvm.FlagFalse, jsvm.FlagTrue, jsvm.FlagFalse)
 		_ = ctorObj.Set("prototype", proto)
-		_ = proto.DefineDataProperty("constructor", ctorVal, goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = proto.DefineDataProperty("constructor", ctorVal, jsvm.FlagTrue, jsvm.FlagFalse, jsvm.FlagFalse)
 	}
 	return ctorVal
 }
@@ -569,11 +569,11 @@ func (b *binder) wasmClassCtor(name string, proto *goja.Object) goja.Value {
 // by JS object identity, mirroring b.cache's own node<->wrapper identity
 // role. The wrapper is stamped with wasmModuleProto so `instanceof
 // WebAssembly.Module` holds (installWasmClassIdentity).
-func (b *binder) wrapWasmModule(compiled wazero.CompiledModule, isShared bool) *goja.Object {
+func (b *binder) wrapWasmModule(compiled wazero.CompiledModule, isShared bool) *jsvm.Object {
 	o := b.vm.NewObject()
 	_ = o.SetPrototype(b.wasmModuleProto)
 	if b.wasmModules == nil {
-		b.wasmModules = map[*goja.Object]wasmModuleState{}
+		b.wasmModules = map[*jsvm.Object]wasmModuleState{}
 	}
 	b.wasmModules[o] = wasmModuleState{compiled: compiled, isShared: isShared}
 	registerWasmModule(o, compiled, isShared)
@@ -582,8 +582,8 @@ func (b *binder) wrapWasmModule(compiled wazero.CompiledModule, isShared bool) *
 
 // wasmModuleOf returns the wazero.CompiledModule and isShared bit a
 // WebAssembly.Module JS wrapper carries, or false if v is not one.
-func (b *binder) wasmModuleOf(v goja.Value) (compiled wazero.CompiledModule, isShared bool, ok bool) {
-	obj, isObj := v.(*goja.Object)
+func (b *binder) wasmModuleOf(v jsvm.Value) (compiled wazero.CompiledModule, isShared bool, ok bool) {
+	obj, isObj := v.(*jsvm.Object)
 	if !isObj {
 		return nil, false, false
 	}
@@ -603,10 +603,10 @@ func (b *binder) wasmModuleOf(v goja.Value) (compiled wazero.CompiledModule, isS
 // cluster).
 var (
 	wasmModuleRegistryMu sync.Mutex
-	wasmModuleRegistry   = map[*goja.Object]wasmModuleState{}
+	wasmModuleRegistry   = map[*jsvm.Object]wasmModuleState{}
 )
 
-func registerWasmModule(obj *goja.Object, compiled wazero.CompiledModule, isShared bool) {
+func registerWasmModule(obj *jsvm.Object, compiled wazero.CompiledModule, isShared bool) {
 	wasmModuleRegistryMu.Lock()
 	wasmModuleRegistry[obj] = wasmModuleState{compiled: compiled, isShared: isShared}
 	wasmModuleRegistryMu.Unlock()
@@ -614,7 +614,7 @@ func registerWasmModule(obj *goja.Object, compiled wazero.CompiledModule, isShar
 
 // lookupWasmModule reports whether obj is a registered WebAssembly.Module
 // wrapper (any binder's own), mirroring lookupWasmMemory's own shape.
-func lookupWasmModule(obj *goja.Object) (compiled wazero.CompiledModule, isShared bool, ok bool) {
+func lookupWasmModule(obj *jsvm.Object) (compiled wazero.CompiledModule, isShared bool, ok bool) {
 	wasmModuleRegistryMu.Lock()
 	st, found := wasmModuleRegistry[obj]
 	wasmModuleRegistryMu.Unlock()
@@ -660,7 +660,7 @@ func lookupWasmModule(obj *goja.Object) (compiled wazero.CompiledModule, isShare
 // no memory registered yet, failed, and its own panic/error-write path
 // recursed into the identical failure — the exact "runtime.write ←
 // runtime.writeErrData ← ... (repeating)" trap go-wasmcontainers reported.
-func (b *binder) instantiateWasm(compiled wazero.CompiledModule, importsArg goja.Value, isShared bool) (*goja.Object, goja.Value) {
+func (b *binder) instantiateWasm(compiled wazero.CompiledModule, importsArg jsvm.Value, isShared bool) (*jsvm.Object, jsvm.Value) {
 	ctx, cancel := b.wasmCtx()
 	defer cancel()
 
@@ -703,12 +703,12 @@ func (b *binder) instantiateWasm(compiled wazero.CompiledModule, importsArg goja
 // import name; the caller closes each one (freeing that name again) right
 // after compiled itself is instantiated, whether or not instantiation
 // succeeded, while still holding wasmInstantiateMu.
-func (b *binder) buildHostImports(ctx context.Context, compiled wazero.CompiledModule, importsArg goja.Value) ([]api.Module, goja.Value) {
+func (b *binder) buildHostImports(ctx context.Context, compiled wazero.CompiledModule, importsArg jsvm.Value) ([]api.Module, jsvm.Value) {
 	imports := compiled.ImportedFunctions()
 	if len(imports) == 0 {
 		return nil, nil
 	}
-	importsObj, _ := importsArg.(*goja.Object)
+	importsObj, _ := importsArg.(*jsvm.Object)
 	byModule := map[string][]api.FunctionDefinition{}
 	var order []string
 	for _, def := range imports {
@@ -720,16 +720,16 @@ func (b *binder) buildHostImports(ctx context.Context, compiled wazero.CompiledM
 	}
 	var hostMods []api.Module
 	for _, moduleName := range order {
-		var nsObj *goja.Object
+		var nsObj *jsvm.Object
 		if importsObj != nil {
-			nsObj, _ = importsObj.Get(moduleName).(*goja.Object)
+			nsObj, _ = importsObj.Get(moduleName).(*jsvm.Object)
 		}
 		builder := b.wasmRT().NewHostModuleBuilder(moduleName)
 		for _, def := range byModule[moduleName] {
 			_, name, _ := def.Import()
-			var fn goja.Callable
+			var fn jsvm.Callable
 			if nsObj != nil {
-				fn, _ = goja.AssertFunction(nsObj.Get(name))
+				fn, _ = jsvm.AssertFunction(nsObj.Get(name))
 			}
 			if fn == nil {
 				// Matches a real browser's own LinkError here ("imports
@@ -773,18 +773,18 @@ func (b *binder) buildHostImports(ctx context.Context, compiled wazero.CompiledM
 // directly) always intercepts whatever this panics with and re-wraps it
 // into a returned Go error — using Go's own %w (preserving, not
 // stringifying, an error value) only when what panicked already satisfies
-// the error interface, which err (goja's own *goja.Exception, when fn
+// the error interface, which err (a *jsvm.Exception, when fn
 // threw) already does. wrapWasmFunction's own matching errors.As unwinds
 // that same chain back to the original JS value on the way out.
-func (b *binder) hostImportFunc(fn goja.Callable, def api.FunctionDefinition) api.GoModuleFunc {
+func (b *binder) hostImportFunc(fn jsvm.Callable, def api.FunctionDefinition) api.GoModuleFunc {
 	params := def.ParamTypes()
 	results := def.ResultTypes()
 	return func(ctx context.Context, mod api.Module, stack []uint64) {
-		args := make([]goja.Value, len(params))
+		args := make([]jsvm.Value, len(params))
 		for i, t := range params {
 			args[i] = b.fromWasmValue(stack[i], t)
 		}
-		ret, err := fn(goja.Undefined(), args...)
+		ret, err := fn(jsvm.Undefined(), args...)
 		if err != nil {
 			panic(err)
 		}
@@ -800,7 +800,7 @@ func (b *binder) hostImportFunc(fn goja.Callable, def api.FunctionDefinition) ap
 // shared memory locally, read it back via instance.exports.memory, and
 // postMessage THAT to a second worker). Table and Global exports are
 // omitted — see this file's own top doc comment.
-func (b *binder) wasmExports(mod api.Module, compiled wazero.CompiledModule, isShared bool) *goja.Object {
+func (b *binder) wasmExports(mod api.Module, compiled wazero.CompiledModule, isShared bool) *jsvm.Object {
 	exp := b.vm.NewObject()
 	for name := range compiled.ExportedFunctions() {
 		fn := mod.ExportedFunction(name)
@@ -824,18 +824,18 @@ func (b *binder) wasmExports(mod api.Module, compiled wazero.CompiledModule, isS
 //
 // A host import's own thrown exception, having survived wazero's own
 // recover-and-wrap (hostImportFunc's own doc comment) as an error whose
-// chain still carries the original *goja.Exception, is unwound back to
+// chain still carries the original *jsvm.Exception, is unwound back to
 // that EXACT original value here — matching the WebAssembly JS API's own
 // contract (a host function's exception unwinds the wasm frames unchanged;
 // only a genuine trap becomes a new RuntimeError) and letting the calling
 // script's own `instanceof` checks against whatever it threw still hold,
 // the same way importScripts' own rethrow (worker.go) already does for a
 // script-level exception.
-func (b *binder) wrapWasmFunction(fn api.Function) goja.Value {
+func (b *binder) wrapWasmFunction(fn api.Function) jsvm.Value {
 	def := fn.Definition()
 	params := def.ParamTypes()
 	results := def.ResultTypes()
-	return b.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+	return b.vm.ToValue(func(call jsvm.FunctionCall) jsvm.Value {
 		args := make([]uint64, len(params))
 		for i, t := range params {
 			args[i] = b.toWasmValue(call.Argument(i), t)
@@ -844,7 +844,7 @@ func (b *binder) wrapWasmFunction(fn api.Function) goja.Value {
 		defer cancel()
 		out, err := fn.Call(ctx, args...)
 		if err != nil {
-			var exc *goja.Exception
+			var exc *jsvm.Exception
 			if errors.As(err, &exc) {
 				panic(exc.Value())
 			}
@@ -852,7 +852,7 @@ func (b *binder) wrapWasmFunction(fn api.Function) goja.Value {
 		}
 		switch len(results) {
 		case 0:
-			return goja.Undefined()
+			return jsvm.Undefined()
 		case 1:
 			return b.fromWasmValue(out[0], results[0])
 		default:
@@ -909,17 +909,17 @@ func (b *binder) wrapWasmFunction(fn api.Function) goja.Value {
 // doc comment (atomics.go) for the empirical confirmation that reading a
 // shared memory's Size()/Read() from a goroutine other than the one
 // that grew it is race-free.
-func (b *binder) wrapWasmMemory(mem api.Memory, isShared bool) *goja.Object {
+func (b *binder) wrapWasmMemory(mem api.Memory, isShared bool) *jsvm.Object {
 	o := b.vm.NewObject()
 	_ = o.SetPrototype(b.wasmMemoryProto)
-	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	var cachedSize uint32 = 0xffffffff // force a fetch on first access
-	var cachedBuf goja.Value
+	var cachedBuf jsvm.Value
 	var cachedSB *sharedBuffer
 	if isShared {
 		cachedSB = &sharedBuffer{liveMem: mem}
 	}
-	refresh := func() goja.Value {
+	refresh := func() jsvm.Value {
 		size := mem.Size()
 		if size != cachedSize {
 			if isShared {
@@ -935,8 +935,8 @@ func (b *binder) wrapWasmMemory(mem api.Memory, isShared bool) *goja.Object {
 		}
 		return cachedBuf
 	}
-	b.accessor(o, "buffer", func() goja.Value { return refresh() }, nil)
-	o.Set("grow", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "buffer", func() jsvm.Value { return refresh() }, nil)
+	o.Set("grow", func(call jsvm.FunctionCall) jsvm.Value {
 		delta := uint32(call.Argument(0).ToInteger())
 		prev, ok := mem.Grow(delta)
 		if !ok {
@@ -959,7 +959,7 @@ func (b *binder) wrapWasmMemory(mem api.Memory, isShared bool) *goja.Object {
 // wasmMemoryRegistry maps each `new WebAssembly.Memory(...)` wrapper object
 // (in ANY binder's VM) to the Go-level *sharedBuffer behind it, mirroring
 // sharedBufferRegistry's (atomics.go) own by-object-identity design and for
-// the same reason: a *goja.Object pointer is already globally unique for
+// the same reason: a *jsvm.Object pointer is already globally unique for
 // the life of the process, so one package-level map correctly serves every
 // binder's own objects. The value is nil for a registered but NON-shared
 // Memory — still present so clone.go can tell "a Memory wrapper this
@@ -968,10 +968,10 @@ func (b *binder) wrapWasmMemory(mem api.Memory, isShared bool) *goja.Object {
 // than a generic "unsupported object" error.
 var (
 	wasmMemoryRegistryMu sync.Mutex
-	wasmMemoryRegistry   = map[*goja.Object]*sharedBuffer{}
+	wasmMemoryRegistry   = map[*jsvm.Object]*sharedBuffer{}
 )
 
-func registerWasmMemory(obj *goja.Object, sb *sharedBuffer) {
+func registerWasmMemory(obj *jsvm.Object, sb *sharedBuffer) {
 	wasmMemoryRegistryMu.Lock()
 	wasmMemoryRegistry[obj] = sb
 	wasmMemoryRegistryMu.Unlock()
@@ -979,7 +979,7 @@ func registerWasmMemory(obj *goja.Object, sb *sharedBuffer) {
 
 // lookupWasmMemory reports whether obj is a registered Memory wrapper at
 // all (ok), and if so, its backing *sharedBuffer (nil for a non-shared one).
-func lookupWasmMemory(obj *goja.Object) (sb *sharedBuffer, ok bool) {
+func lookupWasmMemory(obj *jsvm.Object) (sb *sharedBuffer, ok bool) {
 	wasmMemoryRegistryMu.Lock()
 	sb, ok = wasmMemoryRegistry[obj]
 	wasmMemoryRegistryMu.Unlock()
@@ -1015,13 +1015,13 @@ func (b *binder) forgetWasmMemories() {
 // this file's own top doc comment for wazero's confirmed lack of a
 // memory-import API, which is the separate, NOT-yet-solved half of making
 // an actual guest module use this Memory as its own linear memory).
-func (b *binder) newWasmMemory(call goja.ConstructorCall) *goja.Object {
-	desc, _ := call.Argument(0).(*goja.Object)
+func (b *binder) newWasmMemory(call jsvm.ConstructorCall) *jsvm.Object {
+	desc, _ := call.Argument(0).(*jsvm.Object)
 	if desc == nil {
 		panic(b.vm.NewTypeError("WebAssembly.Memory: descriptor must be an object"))
 	}
 	initialV := desc.Get("initial")
-	if initialV == nil || goja.IsUndefined(initialV) {
+	if initialV == nil || jsvm.IsUndefined(initialV) {
 		panic(b.vm.NewTypeError("WebAssembly.Memory: descriptor.initial is required"))
 	}
 	initial := int(initialV.ToInteger())
@@ -1029,7 +1029,7 @@ func (b *binder) newWasmMemory(call goja.ConstructorCall) *goja.Object {
 		panic(b.wasmError("RangeError", "WebAssembly.Memory: initial is out of range"))
 	}
 	maxV := desc.Get("maximum")
-	hasMax := maxV != nil && !goja.IsUndefined(maxV)
+	hasMax := maxV != nil && !jsvm.IsUndefined(maxV)
 	maximum := initial
 	if hasMax {
 		maximum = int(maxV.ToInteger())
@@ -1084,13 +1084,13 @@ func (b *binder) newWasmMemory(call goja.ConstructorCall) *goja.Object {
 // grow that happened elsewhere, but re-wrapping on every single read
 // would otherwise leave an unbounded number of now-useless objects in
 // sharedBufferRegistry for the life of the render.
-func (b *binder) wrapSharedWasmMemory(sb *sharedBuffer) *goja.Object {
+func (b *binder) wrapSharedWasmMemory(sb *sharedBuffer) *jsvm.Object {
 	o := b.vm.NewObject()
 	_ = o.SetPrototype(b.wasmMemoryProto)
-	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	cachedLen := -1
-	var cachedBuf *goja.Object
-	refresh := func() *goja.Object {
+	var cachedBuf *jsvm.Object
+	refresh := func() *jsvm.Object {
 		sb.mu.Lock()
 		sb.resyncLocked() // live, if sb carries a module's own exported memory (wrapWasmMemory's own doc comment)
 		n := len(sb.data)
@@ -1101,8 +1101,8 @@ func (b *binder) wrapSharedWasmMemory(sb *sharedBuffer) *goja.Object {
 		}
 		return cachedBuf
 	}
-	b.accessor(o, "buffer", func() goja.Value { return refresh() }, nil)
-	o.Set("grow", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "buffer", func() jsvm.Value { return refresh() }, nil)
+	o.Set("grow", func(call jsvm.FunctionCall) jsvm.Value {
 		delta := int(call.Argument(0).ToInteger())
 		if delta < 0 {
 			panic(b.wasmError("RangeError", "WebAssembly.Memory.grow: delta must not be negative"))
@@ -1126,22 +1126,22 @@ func (b *binder) wrapSharedWasmMemory(sb *sharedBuffer) *goja.Object {
 // specifically because a non-shared memory's bytes are never registered
 // for postMessage (lookupWasmMemory reports sb==nil for this object), so
 // no OTHER VM can hold a reference that reallocating would invalidate.
-func (b *binder) wrapNonSharedWasmMemory(initialLen int, hasMax bool, maxLen int) *goja.Object {
+func (b *binder) wrapNonSharedWasmMemory(initialLen int, hasMax bool, maxLen int) *jsvm.Object {
 	o := b.vm.NewObject()
 	_ = o.SetPrototype(b.wasmMemoryProto)
-	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = o.DefineDataPropertySymbol(jsvm.SymToStringTag, b.vm.ToValue("WebAssembly.Memory"), jsvm.FlagFalse, jsvm.FlagFalse, jsvm.FlagTrue)
 	data := make([]byte, initialLen)
 	cachedLen := -1
-	var cachedBuf goja.ArrayBuffer
-	refresh := func() goja.ArrayBuffer {
+	var cachedBuf jsvm.ArrayBuffer
+	refresh := func() jsvm.ArrayBuffer {
 		if len(data) != cachedLen {
 			cachedBuf = b.vm.NewArrayBuffer(data)
 			cachedLen = len(data)
 		}
 		return cachedBuf
 	}
-	b.accessor(o, "buffer", func() goja.Value { return b.vm.ToValue(refresh()) }, nil)
-	o.Set("grow", func(call goja.FunctionCall) goja.Value {
+	b.accessor(o, "buffer", func() jsvm.Value { return b.vm.ToValue(refresh()) }, nil)
+	o.Set("grow", func(call jsvm.FunctionCall) jsvm.Value {
 		delta := int(call.Argument(0).ToInteger())
 		if delta < 0 {
 			panic(b.wasmError("RangeError", "WebAssembly.Memory.grow: delta must not be negative"))
@@ -1170,7 +1170,7 @@ func (b *binder) wrapNonSharedWasmMemory(initialLen int, hasMax bool, maxLen int
 // ToBigInt does NOT implicitly convert a plain Number, so a page passing a
 // bare number for an i64 parameter gets the same TypeError a real browser
 // would — f32/f64 via ToNumber.
-func (b *binder) toWasmValue(v goja.Value, t api.ValueType) uint64 {
+func (b *binder) toWasmValue(v jsvm.Value, t api.ValueType) uint64 {
 	switch t {
 	case api.ValueTypeI32:
 		return uint64(uint32(v.ToInteger()))
@@ -1190,9 +1190,9 @@ func (b *binder) toWasmValue(v goja.Value, t api.ValueType) uint64 {
 }
 
 // fromWasmValue converts one WASM stack slot back to a JS value per
-// ToJSValue: i32/f32/f64 become a Number, i64 becomes a BigInt (goja's
-// ToValue maps a *big.Int to a genuine JS BigInt).
-func (b *binder) fromWasmValue(raw uint64, t api.ValueType) goja.Value {
+// ToJSValue: i32/f32/f64 become a Number, i64 becomes a BigInt (ToValue
+// maps a *big.Int to a genuine JS BigInt).
+func (b *binder) fromWasmValue(raw uint64, t api.ValueType) jsvm.Value {
 	switch t {
 	case api.ValueTypeI32:
 		return b.vm.ToValue(api.DecodeI32(raw))
@@ -1203,21 +1203,21 @@ func (b *binder) fromWasmValue(raw uint64, t api.ValueType) goja.Value {
 	case api.ValueTypeF64:
 		return b.vm.ToValue(api.DecodeF64(raw))
 	default:
-		return goja.Undefined()
+		return jsvm.Undefined()
 	}
 }
 
 // toWasmResults writes a JS host-import function's return value into stack
 // per results' declared types — the same zero/one/many shape
 // wrapWasmFunction's own results handling mirrors, the other direction.
-func (b *binder) toWasmResults(stack []uint64, ret goja.Value, results []api.ValueType) {
+func (b *binder) toWasmResults(stack []uint64, ret jsvm.Value, results []api.ValueType) {
 	switch len(results) {
 	case 0:
 		return
 	case 1:
 		stack[0] = b.toWasmValue(ret, results[0])
 	default:
-		arr, ok := ret.(*goja.Object)
+		arr, ok := ret.(*jsvm.Object)
 		if !ok {
 			panic(b.vm.NewTypeError("WebAssembly: a multi-result import must return an array"))
 		}

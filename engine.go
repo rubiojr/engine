@@ -124,7 +124,7 @@ type Engine struct {
 	// js.DefaultTimeout.
 	JSTimeout time.Duration
 	// MaxJSHeapBytes bounds process heap growth during the JavaScript settle
-	// stage (script execution AND the esbuild module-bundle fetch/parse). Some
+	// stage (script execution AND the fetch of the page's modules). Some
 	// real pages ship huge module graphs (GitHub, large SPAs) whose bundling
 	// balloons memory into the gigabytes before any time budget trips; a watchdog
 	// samples the heap and, once growth from the stage's start exceeds this bound,
@@ -205,7 +205,7 @@ type Engine struct {
 	// configured) cap now skips execution with a clear, logged reason
 	// naming the limit (firing the element's own "error" event, the same
 	// outcome a failed fetch already produces) rather than silently
-	// handing goja a truncated, corrupt body — matching MaxResponseBytes'
+	// handing the VM a truncated, corrupt body — matching MaxResponseBytes'
 	// own "always bounded, never silently wrong" convention above.
 	MaxScriptBytes int64
 	// MaxRequests bounds how many fetch()/XMLHttpRequest requests a
@@ -708,7 +708,7 @@ func (e *Engine) renderCoreStaged(ctx context.Context, doc *Document, vpW, vpH i
 // heapGuardedContext derives a context from parent that is cancelled once the
 // process heap grows by more than MaxJSHeapBytes from the moment of the call — a
 // runaway-memory backstop for the JavaScript settle stage (script execution and
-// the esbuild module bundle). The returned stop function must be called to
+// fetching the page's modules). The returned stop function must be called to
 // release the watchdog; it also cancels the derived context. A negative
 // MaxJSHeapBytes disables the guard (the returned context is a plain cancel
 // child); zero selects the 768MB default.

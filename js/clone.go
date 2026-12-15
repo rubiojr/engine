@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/dop251/goja"
+	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/tetratelabs/wazero"
 )
 
@@ -28,11 +28,11 @@ const (
 
 // clonedValue is a VM-agnostic intermediate form of one cloned JS value: nil
 // (JS undefined), cloneNull{} (JS null), bool, int64, float64, string,
-// clonedArray, or clonedObject. It holds no goja.Value anywhere, so it is
+// clonedArray, or clonedObject. It holds no jsvm.Value anywhere, so it is
 // safe to build on one goroutine/VM (cloneValue) and reconstruct on a
 // different one (reconstructValue) — the bridge every cross-VM feature
 // (Worker.postMessage today; SharedArrayBuffer/Atomics later) needs, per
-// goja's own documented one-VM-per-goroutine, no-cross-VM-object-values
+// the VM's one-runtime-per-goroutine, no-object-values-across-runtimes
 // contract.
 type clonedValue interface{}
 
@@ -137,19 +137,19 @@ func (e *cloneErr) Error() string { return e.msg }
 
 // cloneValue walks v (live in its OWN vm/goroutine) and produces a
 // VM-agnostic copy, for a caller about to hand it to a value on a different
-// goja.Runtime (see reconstructValue). It supports exactly the "basic"
+// jsvm.Runtime (see reconstructValue). It supports exactly the "basic"
 // subset a first Worker postMessage round-trip needs: undefined, null,
 // booleans, numbers, strings, plain Array, and plain Object.
-func cloneValue(v goja.Value) (clonedValue, error) {
+func cloneValue(v jsvm.Value) (clonedValue, error) {
 	n := 0
 	return cloneAt(v, 0, &n)
 }
 
-func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
-	if v == nil || goja.IsUndefined(v) {
+func cloneAt(v jsvm.Value, depth int, n *int) (clonedValue, error) {
+	if v == nil || jsvm.IsUndefined(v) {
 		return nil, nil
 	}
-	if goja.IsNull(v) {
+	if jsvm.IsNull(v) {
 		return cloneNull{}, nil
 	}
 	if depth > cloneMaxDepth {
@@ -160,8 +160,8 @@ func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
 		return nil, &cloneErr{"structured clone: too many values"}
 	}
 
-	if obj, ok := v.(*goja.Object); ok {
-		if _, isFn := goja.AssertFunction(v); isFn {
+	if obj, ok := v.(*jsvm.Object); ok {
+		if _, isFn := jsvm.AssertFunction(v); isFn {
 			return nil, &cloneErr{"structured clone: a function cannot be cloned"}
 		}
 		switch obj.ClassName() {
@@ -193,18 +193,17 @@ func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
 			// A WebAssembly.Module wrapper (wasm.go) is checked right
 			// alongside Memory, for the identical reason: it is an equally
 			// bespoke, property-less Go-built object that would otherwise
-			// clone as an empty plain object (Export() on a goja object
+			// clone as an empty plain object (Export() on an object
 			// with no own properties returns an empty map, not an error —
 			// the same silent-wrong-clone class the comment below already
 			// documents for ArrayBuffer/Map/Set/TypedArray).
 			if compiled, isShared, isModule := lookupWasmModule(obj); isModule {
 				return clonedWasmModule{compiled: compiled, isShared: isShared}, nil
 			}
-			// ClassName()=="Object" is NOT reliable evidence this is a plain
-			// object in this goja version — confirmed directly (a small Go
-			// probe against the pinned build), ArrayBuffer, Map, Set, and
-			// EVERY TypedArray kind all report "Object" too (only Array,
-			// Date and RegExp get their own distinct name). Export()'s own
+			// ClassName()=="Object" is NOT evidence this is a plain object:
+			// an ArrayBuffer and EVERY TypedArray kind report "Object" too
+			// (see jsvm.Object.ClassName for the kinds that have a name of
+			// their own, Map and Set among them). Export()'s own
 			// per-type Go wrapper is what actually tells them apart; without
 			// this check, each of those was silently cloning as an empty-ish
 			// plain object instead of the explicit rejection this file
@@ -220,9 +219,9 @@ func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
 			// map[string]interface{}-incompatible shapes that still need a
 			// name-based check regardless). Only a name actually naming one
 			// of these kinds takes this branch.
-			if ctor, _ := obj.Get("constructor").(*goja.Object); ctor != nil {
+			if ctor, _ := obj.Get("constructor").(*jsvm.Object); ctor != nil {
 				if kind := ctor.Get("name").String(); isTypedArrayOrDataViewKind(kind) {
-					bufObj, _ := obj.Get("buffer").(*goja.Object)
+					bufObj, _ := obj.Get("buffer").(*jsvm.Object)
 					sb, ok := lookupSharedBuffer(bufObj)
 					if !ok {
 						return nil, &cloneErr{"structured clone: " + kind + " is not supported (use a SharedArrayBuffer-backed view to share it with a Worker)"}
@@ -235,9 +234,9 @@ func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
 				}
 			}
 			switch ex := obj.Export().(type) {
-			case goja.ArrayBuffer:
+			case jsvm.ArrayBuffer:
 				// A SharedArrayBuffer (atomics.go) IS, under the hood, a
-				// real goja ArrayBuffer — registered in sharedBufferRegistry
+				// real ArrayBuffer — registered in sharedBufferRegistry
 				// the moment it was created — so this is the only way to
 				// tell it apart from a plain, non-shared ArrayBuffer (still
 				// unsupported).
@@ -278,17 +277,17 @@ func cloneAt(v goja.Value, depth int, n *int) (clonedValue, error) {
 
 // reconstructValue builds a value live in b's own VM (a DIFFERENT runtime
 // than the one cloneValue read from) out of a VM-agnostic clone. Takes the
-// receiving *binder, not a bare *goja.Runtime, because a clonedSharedBuffer
+// receiving *binder, not a bare *jsvm.Runtime, because a clonedSharedBuffer
 // must register its new per-VM wrapper object in sharedBufferRegistry
 // (atomics.go) AND record it on b.ownedSharedBuffers so the registry entry
 // is cleaned up once b's own session/worker closes (forgetSharedBuffers) —
 // every other case here only ever needs b.vm.
-func reconstructValue(b *binder, cv clonedValue) goja.Value {
+func reconstructValue(b *binder, cv clonedValue) jsvm.Value {
 	switch x := cv.(type) {
 	case nil:
-		return goja.Undefined()
+		return jsvm.Undefined()
 	case cloneNull:
-		return goja.Null()
+		return jsvm.Null()
 	case clonedArray:
 		items := make([]interface{}, len(x))
 		for i, e := range x {
@@ -334,7 +333,7 @@ func reconstructValue(b *binder, cv clonedValue) goja.Value {
 		elemSize := typedArrayOrDataViewKinds[x.kind]
 		bufObj := b.wrapSharedArrayBuffer(x.sb)
 		ctor := b.vm.Get(x.kind)
-		var view *goja.Object
+		var view *jsvm.Object
 		var err error
 		if x.kind == "DataView" {
 			view, err = b.vm.New(ctor, bufObj, b.vm.ToValue(x.byteOffset), b.vm.ToValue(x.byteLength))
@@ -342,7 +341,7 @@ func reconstructValue(b *binder, cv clonedValue) goja.Value {
 			view, err = b.vm.New(ctor, bufObj, b.vm.ToValue(x.byteOffset), b.vm.ToValue(x.byteLength/elemSize))
 		}
 		if err != nil {
-			return goja.Undefined()
+			return jsvm.Undefined()
 		}
 		return view
 	default:
