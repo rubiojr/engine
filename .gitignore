@@ -17,3 +17,5 @@
 
 # Editor/OS cruft
 .DS_Store
+.atak.local.toml
+.claude
