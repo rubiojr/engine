@@ -26,11 +26,8 @@ require (
 	github.com/andybalholm/brotli v1.2.8 // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
-	github.com/go-images/jpeg2000 v0.14.0 // indirect
 	github.com/go-macos/objc v0.12.0 // indirect
-	github.com/go-simd/highway v0.0.14 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
-	github.com/tannevaled/gobig2 v0.2.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

@@ -4,7 +4,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -16,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gfx/gfx/codec"
 	"github.com/go-gfx/gfx/raster"
 	"github.com/go-gfx/gfx/resample"
 
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
+	"github.com/go-webengine/engine/internal/imagecodec"
 	"github.com/go-webengine/engine/paint"
 )
 
@@ -60,14 +59,14 @@ const maxImagePixels = 25_000_000
 var errImageTooLarge = errors.New("image declares more pixels than the engine decodes")
 
 // decodeRaster decodes a raster image after checking its declared dimensions.
-// Formats the standard image package cannot read a header for fall through to
-// the codec unchecked, as before.
+// The formats are the ones internal/imagecodec reads; bytes in any other
+// format are refused, and the image is treated as one that did not load.
 func decodeRaster(data []byte) (*raster.Image, error) {
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil &&
-		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+	img, err := imagecodec.Decode(data, maxImagePixels)
+	if errors.Is(err, imagecodec.ErrTooLarge) {
 		return nil, errImageTooLarge
 	}
-	return codec.Decode(data)
+	return img, err
 }
 
 // imgWorkers is the concurrency bound for image fetch+decode: enough to hide

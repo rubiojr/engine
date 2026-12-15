@@ -1356,8 +1356,11 @@ Since a renderer's whole job is turning arbitrary, untrusted page content into
 output, several unrelated kinds of pathological input have been found and
 capped (each confirmed live against a synthetic reproduction, not assumed):
 
-- **Decoding**: raster images declaring more than 25 megapixels are refused
-  before decode; every fetch is size-capped.
+- **Decoding**: raster images are PNG, JPEG, GIF, WebP, BMP, TIFF and ICO,
+  told apart by their leading bytes and decoded by the standard library,
+  `golang.org/x/image` and `internal/imagecodec`; any other format is refused.
+  Images declaring more than 25 megapixels are refused before decode; every
+  fetch is size-capped.
 - **Tree-depth recursion**: a script-built DOM tree past 512 levels (bypassing
   the HTML parser's own 512-level parse limit via `createElement`+
   `appendChild`) used to crash the whole process with an unrecoverable Go
