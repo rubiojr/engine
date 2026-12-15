@@ -1564,7 +1564,7 @@ func letterSpacingWidth(text string, st *css.Style) float64 {
 }
 
 // isReplacedTag reports whether an element is a replaced box laid out at an
-// intrinsic size (a raster/SVG <img>, an inline <svg> rasterised upstream, a
+// intrinsic size (a raster/SVG <img>, an inline <svg> sized upstream, a
 // <canvas>, an <iframe> or a <video> — the latter three sized from their
 // own width/height attributes rather than anything decoded: a video's
 // frames are never loaded, so it keeps the 300x150 box of one that has no

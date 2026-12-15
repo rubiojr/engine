@@ -99,7 +99,7 @@ type Engine struct {
 	// fetched and decoded per render — the expensive network + large-decode work.
 	MaxImages int
 	// MaxVectorImages bounds how many VECTOR images (inline <svg> and
-	// <img src="*.svg"> / data:image/svg+xml) are rasterised per render. Vector
+	// <img src="*.svg"> / data:image/svg+xml) are sized per render. Vector
 	// chrome (nav/footer/social/UI icons) is cheap but plentiful — real design
 	// systems place many dozens ahead of the content — so it gets its OWN, more
 	// generous budget. Without this split a wall of decorative icons early in the

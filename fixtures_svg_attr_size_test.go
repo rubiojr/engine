@@ -30,8 +30,10 @@ func redBBox(img *image.RGBA) image.Rectangle {
 
 // TestSVGWidthHeightAttributes: on an outermost <svg>, width and height are
 // presentation attributes for the CSS width/height properties (SVG 2 §7.8),
-// so they take any CSS length — %, em, rem, px — not just a bare number.
+// so they take any CSS length — %, em, rem, px — not just a bare number. The
+// engine does not draw SVG, so the test paints each one's box red.
 func TestSVGWidthHeightAttributes(t *testing.T) {
+	paintSVGsRed(t)
 	const rect = `viewBox="0 0 100 100"><rect width="100" height="100" fill="#ff0000"/></svg>`
 	page := func(body string) string {
 		return `<!DOCTYPE html><html><head><style>html,body{margin:0}body{font-size:20px}</style></head><body>` + body + `</body></html>`

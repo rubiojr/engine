@@ -5,57 +5,154 @@ package engine
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"image"
+	"io"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/go-gfx/oksvg"
-	"github.com/srwiley/rasterx"
+	"golang.org/x/net/html/charset"
 
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
-	"github.com/go-webengine/engine/paint"
 )
 
-// maxSVGDim bounds a rasterised SVG's pixel dimensions on each axis (a cost
-// guard: an absurd CSS/viewBox size cannot request a multi-gigapixel buffer).
+// maxSVGDim bounds an SVG's used pixel dimensions on each axis: an absurd
+// CSS or viewBox size cannot ask for a layout box of any size.
 const maxSVGDim = 4096
 
-// maxSVGRasterPixels bounds the output AREA svgToBitmap actually rasterises
-// at once — a separate, narrower budget from maxSVGDim's per-axis clamp,
-// which does nothing for a large-but-not-absurd decorative SVG (confirmed
-// live: a 1158×598 gradient-filled background pattern, found on
-// docs.docker.com, is nowhere near either axis's 4096 limit yet still took
-// 5.7s to rasterise). Cost there was confirmed proportional to output area,
-// not merely bounded by it: half the linear size (a quarter the area) took
-// 1.3s, a quarter the linear size (a sixteenth the area) took 0.3s — a clean
-// ~4x-per-quartered-area relationship, consistent with the profiled
-// bottleneck (rasterx.ColorFuncImage.At, per-pixel gradient-colour
-// sampling), at roughly 8µs/pixel for that specific document.
+// maxSVGBlankPixels bounds the bitmap that stands for an SVG drawing
+// (svgBlank), whatever size the drawing is laid out at.
+const maxSVGBlankPixels = 250_000
+
+// svgSize reports the used pixel size of an SVG document: its intrinsic size
+// (svgIntrinsic), then the element's CSS width/height and the viewport width,
+// as for a raster image, each axis held to maxSVGDim. It reports false when
+// the document is not well-formed XML, is not an SVG, or has no usable
+// intrinsic size, so that a broken SVG is laid out as an image that did not
+// load.
+func (e *Engine) svgSize(data []byte, st *css.Style, attrW, attrH, viewportW int) (w, h int, ok bool) {
+	iw, ih, ok := svgIntrinsic(data)
+	if !ok {
+		return 0, 0, false
+	}
+	w, h = e.usedSize(st, attrW, attrH, iw, ih, viewportW)
+	return min(w, maxSVGDim), min(h, maxSVGDim), true
+}
+
+// svgIntrinsic reads an SVG document's intrinsic size from its root element.
+// The root's own width and height, in px, are that size, as in a browser; the
+// viewBox is only the coordinate system, and stands in for a size the root
+// does not give, the missing axis keeping the viewBox's ratio. A document with
+// neither both lengths nor a viewBox has no intrinsic size.
 //
-// Past this budget, svgToBitmap rasterises at a REDUCED resolution (same
-// aspect ratio, scaled down to fit the budget) rather than at the full
-// requested size, and returns the SAME usedW/usedH as always — only the
-// actual bitmap shrinks. This is not a new kind of mismatch: a background
-// image or <img> can already legitimately decode to a different pixel size
-// than its display box, and paint's own existing scaleTile step (already
-// exercised on every such mismatch) stretches it to the full intended size
-// at paint time. At this budget, a worst-case decorative SVG like the one
-// above costs on the order of a few hundred ms, not several seconds,
-// regardless of how large a page's own CSS/viewBox asks for it to be.
-//
-// Deliberately NOT applied to the separately exported RasterizeSVG (used by
-// pdfcanvas/officecanvas's print-quality vector export, #229): that function
-// explicitly promises the exact size asked for ("an SVG has no pixels of its
-// own, and a PDF exporter needs the same drawing at the paper's density"),
-// and an export job's own time budget is not a screen render's.
-const maxSVGRasterPixels = 250_000
+// The whole document is read, not just its root, so that one a browser would
+// refuse to draw (a syntax error anywhere in it) has no size either.
+func svgIntrinsic(data []byte) (iw, ih int, ok bool) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.CharsetReader = charset.NewReaderLabel
+	var ownW, ownH, vbW, vbH float64
+	root := false
+	for {
+		t, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, 0, false
+		}
+		se, start := t.(xml.StartElement)
+		if !start || root {
+			continue
+		}
+		root = true
+		if se.Name.Local != "svg" {
+			return 0, 0, false
+		}
+		for _, a := range se.Attr {
+			if a.Name.Space != "" {
+				continue
+			}
+			switch a.Name.Local {
+			case "width":
+				ownW = svgPx(a.Value)
+			case "height":
+				ownH = svgPx(a.Value)
+			case "viewBox":
+				vbW, vbH = svgViewBox(a.Value)
+			}
+		}
+	}
+	if vbW <= 0 || vbH <= 0 {
+		vbW, vbH = ownW, ownH
+	}
+	if !root || vbW <= 0 || vbH <= 0 {
+		return 0, 0, false
+	}
+	switch {
+	case ownW > 0 && ownH > 0:
+		return iround(ownW), iround(ownH), true
+	case ownW > 0:
+		return iround(ownW), iround(ownW * vbH / vbW), true
+	case ownH > 0:
+		return iround(ownH * vbW / vbH), iround(ownH), true
+	default:
+		return iround(vbW), iround(vbH), true
+	}
+}
+
+// svgPx reads a root width or height given in px, with or without the unit.
+// Any other form (a percentage, em, a physical unit) is no fixed size, and is
+// 0, as is a length that is not positive.
+func svgPx(v string) float64 {
+	v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "px"))
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+		return 0
+	}
+	return f
+}
+
+// svgViewBox reads the width and height of a viewBox: its third and fourth
+// numbers, separated by spaces or commas. A viewBox that is not four finite
+// numbers is 0, 0.
+func svgViewBox(v string) (w, h float64) {
+	fs := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' })
+	if len(fs) != 4 {
+		return 0, 0
+	}
+	var n [4]float64
+	for i, f := range fs {
+		x, err := strconv.ParseFloat(f, 64)
+		if err != nil || math.IsInf(x, 0) || math.IsNaN(x) {
+			return 0, 0
+		}
+		n[i] = x
+	}
+	return n[2], n[3]
+}
+
+// svgBlank is the bitmap that stands for an SVG drawing of w by h pixels. The
+// engine does not draw SVG: the drawing has a size, which is what layout
+// needs, and no pixels, so it paints as nothing. The bitmap holds at most
+// maxSVGBlankPixels, with the drawing's ratio; paint stretches it to the size
+// laid out, as it does any image decoded at another size than its box.
+func svgBlank(w, h int) image.Image {
+	if area := w * h; area > maxSVGBlankPixels {
+		scale := math.Sqrt(float64(maxSVGBlankPixels) / float64(area))
+		w = max(1, iround(float64(w)*scale))
+		h = max(1, iround(float64(h)*scale))
+	}
+	return image.NewRGBA(image.Rect(0, 0, w, h))
+}
+
+// svgStandIn makes the bitmap an SVG's box is given: svgBlank. It is a
+// variable so that a test can put a bitmap it can see in its place, and read
+// where an SVG was laid out off the painted page.
+var svgStandIn = svgBlank
 
 // looksLikeSVG reports whether the fetched image bytes are an SVG document,
 // judged by the src extension (".svg", ignoring any query/fragment) or by
@@ -84,163 +181,6 @@ func srcLooksLikeSVG(src string) bool {
 	return strings.HasSuffix(s, ".svg") || strings.Contains(s, "image/svg")
 }
 
-// svgToBitmap parses an SVG document and rasterises it at the used pixel size
-// derived from its intrinsic viewBox, the element's CSS width/height and the
-// viewport width (matching the raster-image path). currentColor, when non-empty,
-// replaces the SVG's `currentColor` keyword (so a logo drawn with
-// `fill="currentColor"` picks up the element's computed text colour). It reports
-// false — never panicking — when the document cannot be parsed or has no usable
-// intrinsic size, so a broken SVG renders as empty space rather than crashing
-// the page.
-func (e *Engine) svgToBitmap(data []byte, st *css.Style, attrW, attrH, viewportW int, currentColor string) (img image.Image, usedW, usedH int, ok bool) {
-	img, _, usedW, usedH, ok = e.svgToBitmapVec(data, st, attrW, attrH, viewportW, currentColor)
-	return img, usedW, usedH, ok
-}
-
-// svgToBitmapVec is svgToBitmap that also returns the drawing's vector form,
-// made from the same parsed document when first asked for (svgvector.go).
-func (e *Engine) svgToBitmapVec(data []byte, st *css.Style, attrW, attrH, viewportW int, currentColor string) (img image.Image, vec *paint.VectorSource, usedW, usedH int, ok bool) {
-	defer func() {
-		if recover() != nil {
-			img, vec, usedW, usedH, ok = nil, nil, 0, 0, false
-		}
-	}()
-	// oksvg parses the root <svg> width/height with strconv and errors out on any
-	// unit/percentage form (`100%`, `1.33em`, `40px`), which would reject the
-	// document wholesale. We size the box ourselves from the viewBox + CSS, so
-	// strip those attributes first (injecting a viewBox from their numeric part
-	// when the document has none).
-	sum := sha256.Sum256(data)
-	source := hex.EncodeToString(sum[:])
-	data, ownW, ownH := sanitizeSVGRoot(data)
-	var (
-		icon *oksvg.SvgIcon
-		err  error
-	)
-	if currentColor != "" && bytes.Contains(data, []byte("currentColor")) {
-		icon, err = oksvg.ReadReplacingCurrentColor(bytes.NewReader(data), currentColor, oksvg.IgnoreErrorMode)
-	} else {
-		icon, err = oksvg.ReadIconStream(bytes.NewReader(data), oksvg.IgnoreErrorMode)
-	}
-	if err != nil || icon == nil || icon.ViewBox.W <= 0 || icon.ViewBox.H <= 0 {
-		return nil, nil, 0, 0, false
-	}
-	// The SVG document's own root width/height (in px) are its intrinsic display
-	// size (as a browser uses them); the viewBox is only the coordinate system.
-	// Fall back to the viewBox when the document gives no px size, deriving a
-	// missing axis from the viewBox aspect ratio.
-	vbW, vbH := icon.ViewBox.W, icon.ViewBox.H
-	var iw, ih int
-	switch {
-	case ownW > 0 && ownH > 0:
-		iw, ih = iround(ownW), iround(ownH)
-	case ownW > 0:
-		iw, ih = iround(ownW), iround(ownW*vbH/vbW)
-	case ownH > 0:
-		iw, ih = iround(ownH*vbW/vbH), iround(ownH)
-	default:
-		iw, ih = iround(vbW), iround(vbH)
-	}
-	w, h := e.usedSize(st, attrW, attrH, iw, ih, viewportW)
-	if w > maxSVGDim {
-		w = maxSVGDim
-	}
-	if h > maxSVGDim {
-		h = maxSVGDim
-	}
-	// rw,rh is what actually gets rasterised — w,h past maxSVGRasterPixels
-	// (see its own doc comment) scaled down to fit, same aspect ratio. The
-	// RETURNED usedW/usedH stay w,h unchanged either way: a smaller actual
-	// bitmap than its reported display size is exactly the shape a
-	// differently-sized background image or <img> already has, and paint's
-	// existing scaleTile step already stretches those to size at paint time.
-	rw, rh := w, h
-	if area := w * h; area > maxSVGRasterPixels {
-		scale := math.Sqrt(float64(maxSVGRasterPixels) / float64(area))
-		rw = max(1, iround(float64(w)*scale))
-		rh = max(1, iround(float64(h)*scale))
-	}
-	// The scanner samples in the viewBox coordinate system; SetTarget scales it
-	// onto the rw×rh output.
-	return svgRasterizer(icon, rw, rh, iround(vbW), iround(vbH)), svgVectorSource(icon, source), w, h, true
-}
-
-var (
-	svgRootRe    = regexp.MustCompile(`(?is)<svg\b[^>]*>`)
-	svgWHRe      = regexp.MustCompile(`(?is)\s+(?:width|height)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	svgViewBoxRe = regexp.MustCompile(`(?is)\bviewbox\s*=`)
-	svgWidthRe   = regexp.MustCompile(`(?is)\swidth\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	svgHeightRe  = regexp.MustCompile(`(?is)\sheight\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-)
-
-// sanitizeSVGRoot removes width/height attributes from the document's root <svg>
-// element so oksvg (which parses them with strconv and rejects any unit or
-// percentage form) can read the document; we compute the used box size
-// ourselves. It also returns the SVG's own root width/height in CSS px (0 when
-// absent or non-px, e.g. `100%`/`1.33em`) — the document's intrinsic display
-// size, which a browser prefers over the viewBox. When the root carries no
-// viewBox but has a px width+height, a viewBox is synthesised so oksvg still has
-// a coordinate system. Input without a root <svg> is returned unchanged.
-func sanitizeSVGRoot(data []byte) (out []byte, ownW, ownH float64) {
-	loc := svgRootRe.FindIndex(data)
-	if loc == nil {
-		return data, 0, 0
-	}
-	tag := data[loc[0]:loc[1]]
-	ownW = svgRootLen(tag, svgWidthRe)
-	ownH = svgRootLen(tag, svgHeightRe)
-	var vb string
-	if !svgViewBoxRe.Match(tag) && ownW > 0 && ownH > 0 {
-		vb = fmt.Sprintf(` viewBox="0 0 %g %g"`, ownW, ownH)
-	}
-	newTag := svgWHRe.ReplaceAll(tag, nil)
-	if vb != "" {
-		// Insert the synthesised viewBox just before the closing '>'.
-		newTag = append(newTag[:len(newTag)-1:len(newTag)-1], append([]byte(vb), '>')...)
-	}
-	out = make([]byte, 0, len(data)+len(vb))
-	out = append(out, data[:loc[0]]...)
-	out = append(out, newTag...)
-	out = append(out, data[loc[1]:]...)
-	return out, ownW, ownH
-}
-
-// svgRootLen extracts a length attribute value from the root <svg> tag and
-// returns it in CSS px, accepting only a unitless number or an explicit `px`
-// value (a percentage or font-relative unit yields 0 — it needs context we
-// resolve elsewhere).
-func svgRootLen(tag []byte, re *regexp.Regexp) float64 {
-	m := re.FindSubmatch(tag)
-	if m == nil {
-		return 0
-	}
-	v := strings.TrimSpace(strings.Trim(string(m[1]), `"'`))
-	v = strings.TrimSuffix(v, "px")
-	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-	if err != nil || f <= 0 {
-		return 0
-	}
-	return f
-}
-
-// svgRasterizer draws icon into a w×h RGBA image, mapping the iw×ih viewBox onto
-// it. It is a package variable so a test can substitute a panicking
-// implementation and exercise the recover guard in svgToBitmap (rasterx does
-// panic on some degenerate geometries, so the guard is not merely theoretical).
-var svgRasterizer = func(icon *oksvg.SvgIcon, w, h, iw, ih int) image.Image {
-	icon.SetTarget(0, 0, float64(w), float64(h))
-	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-	// The scanner must be sized to the OUTPUT image (w×h, already clamped to
-	// maxSVGDim), not the source viewBox (iw×ih): NewScannerGV allocates internal
-	// buffers proportional to its width×height, and a large viewBox (e.g. a 16px
-	// icon with a 100000-unit viewBox) would otherwise allocate tens of GB. The
-	// icon's ViewBox already maps source coordinates onto the SetTarget rect.
-	scanner := rasterx.NewScannerGV(w, h, rgba, rgba.Bounds())
-	raster := rasterx.NewDasher(w, h, scanner)
-	icon.Draw(raster, 1.0)
-	return rgba
-}
-
 // usedSize resolves an SVG's used pixel size. Precedence, high to low: a
 // definite CSS width/height (from the style), the HTML presentation width/height
 // attributes (attrW/attrH, 0 == unset), then the intrinsic viewBox size (iw×ih).
@@ -250,8 +190,7 @@ var svgRasterizer = func(icon *oksvg.SvgIcon, w, h, iw, ih int) image.Image {
 func (e *Engine) usedSize(st *css.Style, attrW, attrH, iw, ih, viewportW int) (int, int) {
 	// The SVG's own size and the presentation attributes are CSS px; the
 	// style and viewportW are in device px at a device scale (see
-	// Engine.DeviceScale), so bring the former to device px too — the
-	// vector image is then rasterised at full device resolution.
+	// Engine.DeviceScale), so bring the former to device px too.
 	if s := e.devScale(); s != 1 {
 		sc := func(v int) int {
 			if v <= 0 {
@@ -312,21 +251,11 @@ func attrDim(n *dom.Node, name string) int {
 	return iround(f)
 }
 
-// colorHex formats an element's computed text colour as an SVG-usable
-// `#rrggbb` string, for substituting `currentColor`. It returns "" when the
-// style is nil or the colour is fully transparent (leave currentColor as-is).
-func colorHex(st *css.Style) string {
-	if st == nil || st.Color.A == 0 {
-		return ""
-	}
-	return fmt.Sprintf("#%02x%02x%02x", st.Color.R, st.Color.G, st.Color.B)
-}
-
 // svgTagCase and svgAttrCase restore the mixed-case SVG names that the HTML
-// parser and our DOM lowercase. Only the names oksvg reads case-sensitively
-// (the gradient elements and their layout attributes) plus a few common SVG
-// containers need restoring; every other name is emitted lowercase, which is
-// how SVG defines it. Values are never touched.
+// parser and our DOM lowercase. Only viewBox, the gradient elements and their
+// layout attributes, and a few common SVG containers are restored; every
+// other name is emitted lowercase, which is how SVG defines it. Values are
+// never touched.
 var svgTagCase = map[string]string{
 	"lineargradient": "linearGradient",
 	"radialgradient": "radialGradient",
@@ -347,19 +276,19 @@ var svgAttrCase = map[string]string{
 	"startoffset":         "startOffset",
 }
 
-// serializeSVG serialises an inline <svg> DOM subtree back to SVG text so it can
-// be rasterised. It restores the handful of mixed-case names the DOM lowercased,
+// serializeSVG serialises an inline <svg> DOM subtree back to SVG text, for
+// svgSize and for LoadedImage.Data. It restores the handful of mixed-case names the DOM lowercased,
 // sorts attributes for deterministic output, XML-escapes values and text, and
 // ensures the root carries an xmlns. Elements are always written with an
 // explicit end tag (valid XML for empties too).
 //
 // sm supplies each element's cascaded style so a `fill`/`stroke` resolved by
 // an ordinary CSS rule (e.g. Tailwind's `fill-*`/`stroke-*` utility classes) is
-// written into the regenerated XML as a `fill`/`stroke` attribute — oksvg
-// parses raw SVG presentation attributes only and has no notion of this
-// engine's CSS cascade, so without this override a class-driven paint colour
-// is silently lost and every such path/shape rasterises with SVG's initial
-// fill (black). sm may be nil (e.g. a synthetic/detached subtree with no
+// written into the regenerated XML as a `fill`/`stroke` attribute — whoever
+// draws the text reads raw SVG presentation attributes and has no notion of
+// this engine's CSS cascade, so without this override a class-driven paint
+// colour is lost and every such path/shape is drawn with SVG's initial fill
+// (black). sm may be nil (e.g. a synthetic/detached subtree with no
 // computed styles), in which case every element's own original attributes
 // pass through unchanged, exactly as before this override existed.
 func serializeSVG(n *dom.Node, sm css.StyleMap) string {
@@ -467,49 +396,4 @@ func xmlEscapeText(sb *strings.Builder, s string) {
 			sb.WriteRune(r)
 		}
 	}
-}
-
-// RasterizeSVG renders SVG source into a bitmap of exactly w×h pixels,
-// whatever the document's own width/height say. The size is the caller's to
-// pick, because an SVG has no pixels of its own — which is the whole point of
-// this entry: the bitmap LoadImageSet hands back is sized for the RASTER
-// CANVAS, where one CSS px is one device px, and on paper that is a hard 96
-// dpi ceiling. A PDF exporter is the case this exists for. Together with the
-// serialisation LoadedImage.Data carries for an inline <svg>, it can render
-// the same drawing again at the density the paper deserves.
-//
-// currentColor is what `currentColor` resolves to, as a CSS colour string;
-// empty leaves the document's own. ok is false for a non-positive size or
-// source oksvg cannot parse — the same failure the internal path reports, and
-// the same recover() around it, since oksvg panics on some malformed input.
-// w and h are clamped to maxSVGDim.
-func RasterizeSVG(data []byte, w, h int, currentColor string) (img image.Image, ok bool) {
-	defer func() {
-		if recover() != nil {
-			img, ok = nil, false
-		}
-	}()
-	if w <= 0 || h <= 0 {
-		return nil, false
-	}
-	if w > maxSVGDim {
-		w = maxSVGDim
-	}
-	if h > maxSVGDim {
-		h = maxSVGDim
-	}
-	data, _, _ = sanitizeSVGRoot(data)
-	var (
-		icon *oksvg.SvgIcon
-		err  error
-	)
-	if currentColor != "" && bytes.Contains(data, []byte("currentColor")) {
-		icon, err = oksvg.ReadReplacingCurrentColor(bytes.NewReader(data), currentColor, oksvg.IgnoreErrorMode)
-	} else {
-		icon, err = oksvg.ReadIconStream(bytes.NewReader(data), oksvg.IgnoreErrorMode)
-	}
-	if err != nil || icon == nil || icon.ViewBox.W <= 0 || icon.ViewBox.H <= 0 {
-		return nil, false
-	}
-	return svgRasterizer(icon, w, h, iround(icon.ViewBox.W), iround(icon.ViewBox.H)), true
 }

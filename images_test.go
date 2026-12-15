@@ -131,6 +131,7 @@ func TestImgByteCacheScopedPerContextNotGlobal(t *testing.T) {
 // that on its own was NOT sufficient to fix this: a plain, shadow-DOM-free
 // button with an svg child lost its icon exactly the same way).
 func TestButtonIconOnlyRendersIcon(t *testing.T) {
+	paintSVGsRed(t) // the engine does not draw SVG: show where it was laid out
 	src := `<html><body style="margin:0;background:#000">` +
 		`<button style="width:30px;height:30px">` +
 		`<svg width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" fill="#ff0000"/></svg>` +

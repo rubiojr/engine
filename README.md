@@ -15,7 +15,7 @@ HTML into a DOM, applies a real CSS subset (cascade + inheritance + `var()` +
 modern colour + dark-mode + gradients), **runs the page's JavaScript** against a
 real DOM binding, lays the content out with a full box model (block, inline,
 float, flexbox, CSS grid, tables and `position`), and paints anti-aliased text,
-backgrounds, gradients, box-shadows, images and **SVG** to an `image.RGBA` — **no
+backgrounds, gradients, box-shadows and images to an `image.RGBA` — **no
 Chromium, no cgo, no host web view**. Give it a URL, get back an image of the
 page.
 
@@ -103,46 +103,15 @@ be selected; `stats.Rasterized` counts them. Laying out and painting are split
 so that pages can be laid out concurrently and painted, in order, into one
 document.
 
-**SVG stays vector** (v0.22.0). An inline `<svg>`, an `<img src="x.svg">` or a
-`data:image/svg+xml`, and an SVG background are drawn by `PaintVector` as the
-shapes they paint, not as their bitmap. This covers a go-tex formula, an emoji
-and a logo. The shapes come from go-gfx/oksvg's `Shapes`, which follows what its
-rasteriser draws:
-
-- fills keep their curves and fill rule;
-- strokes become their outlines, with width, caps, joins and dashes;
-- linear and radial gradients become shadings;
-- clip paths become clips;
-- opacities go into the alpha.
-
-`stats.Vectors` counts them. The outputs differ:
-
-- **pdfcanvas** draws each distinct drawing once per document as a form XObject
-  and paints it with one `Do` at each use, inside its Figure's or Formula's
-  marked content. A formula's glyphs are outlines (go-tex/math draws them as
-  paths), so its drawing also carries its TeX as `/ActualText`, which is what a
-  reader copies and a search finds.
-- **officecanvas** records the shapes as one `KindGroup`, which go-slides writes
-  as a `p:grpSp` or `draw:g` of custom shapes. A slide's shape cannot be clipped,
-  and an office radial gradient does not end at a radius. So an SVG that needs a
-  clip, a box that cuts it (a background tile), or a radial gradient is placed as
-  its picture there.
-- **The bitmap render** does not change, and never computes the vector form: it
-  is made the first time a vector canvas asks for it.
-
-An SVG is still placed as its bitmap in these cases:
-
-- `Shapes` has no exact form for it: a gradient whose stops change opacity, a
-  reflected or repeated one, a focal radial one, or a clipPath of clipped
-  pieces;
-- a `filter` applies to the image;
-- it is past `paint.MaxVectorOps` (200 000 path operations);
-- it has a stroke of more than 65 536 dashes.
-
-The library side of this is `paint.PaintVectorWith` with `paint.VectorImages`.
-A canvas opts in to `paint.VectorCanvas` (it places the image itself),
-`paint.GroupCanvas` (it keeps the shapes together) and `paint.VectorSupporter`
-(it says what it can draw).
+**SVG is sized, not drawn.** An inline `<svg>`, an `<img src="x.svg">` or a
+`data:image/svg+xml`, and an SVG background take the box their document asks
+for (the root's `width`/`height`, else its `viewBox`) and paint as nothing, in
+`Paint` and `PaintVector` alike. `LoadImageSet` still gives the SVG's source
+(`LoadedImage.Data`), for a consumer that draws it itself. A caller with its
+own vector form of an image can hand it to `paint.PaintVectorWith` as
+`paint.VectorImages`; a canvas opts in to `paint.VectorCanvas` (it places the
+image itself), `paint.GroupCanvas` (it keeps the shapes together) and
+`paint.VectorSupporter` (it says what it can draw).
 
 ### Editable output (office decks)
 
@@ -212,7 +181,7 @@ Fetch (internal/browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css
      →  JavaScript (js: ekuma + real DOM + fetch/XHR)
      →  Layout: block · inline · float · flex · grid · table · position (layout)
      ⟲   settle loop: JS reads laid-out metrics → re-cascade + re-layout to a bounded fixpoint
-     →  Paint: AA text/SVG/gradients/shadows (paint) + backgrounds (go-widgets/painter) + images (go-gfx)
+     →  Paint: AA text/gradients/shadows (paint) + backgrounds (go-widgets/painter) + images (go-gfx)
      →  image.RGBA  →  PNG (+ optional link hit-map)
 ```
 
@@ -222,7 +191,7 @@ Fetch (internal/browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css
 | `css` | Real CSS subset: value model, stylesheet/declaration parser, tag/class/id + descendant/child/sibling combinators + `:checked`/`:not()` selectors with specificity, `var()` custom properties, `@media` width queries, modern colour (`rgb()/hsl()`), dark-mode, UA stylesheet, cascade + inheritance. |
 | `layout` | Full box model — block-and-inline flow, floats + clear, flexbox, CSS grid, tables, `position` (relative/absolute/fixed/sticky), margin collapsing, greedy word-wrap — driven by a `Measurer` interface (font-free, exactly testable). |
 | `js` | JavaScript execution via [ekuma](https://github.com/hajimehoshi/ekuma) bound to a minimal real DOM, with `fetch()`/XHR and laid-out-geometry read-back (`getBoundingClientRect`, `offset*`, `getComputedStyle`), plus WebAssembly via [wazero](https://github.com/tetratelabs/wazero). |
-| `paint` | Rasterises the box tree to `*image.RGBA` — AA text (real bold + italic), gradients, border-radius, box-shadow, opacity, images and SVG; also the real `Measurer` (go-opentype faces). `PaintVector` draws the same tree through a vector `Canvas`. |
+| `paint` | Rasterises the box tree to `*image.RGBA` — AA text (real bold + italic), gradients, border-radius, box-shadow, opacity and images; also the real `Measurer` (go-opentype faces). `PaintVector` draws the same tree through a vector `Canvas`. |
 | `pdfcanvas` | A `paint.Canvas` drawing into a go-pdfkit page: vector PDF with real text. |
 | `officecanvas` | A `paint.Canvas` recording a page as editable office objects (shapes, gradients, text lines, pictures, fonts) for PPTX/ODP writers. |
 | `engine` (root) | `Fetch`, `Render`, `Screenshot`, `RenderHTML`, `RenderWithLinks`, `LayoutHTML` → `PageLayout` (paint as image or vectors), the settle-then-render loop, image + SVG loading, and the anchor hit-map. |
@@ -322,9 +291,9 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   upgrading an already-parsed element whose constructor attaches a shadow
   tree, the custom-element polyfill idiom confirmed live on
   developer.apple.com.
-- **Images**: `<img>` over http(s) + `data:` (PNG/JPEG) and **SVG**
-  ([go-gfx/oksvg](https://github.com/go-gfx/oksvg), a fork of srwiley/oksvg
-  with `clipPath`, over rasterx) via `<img *.svg>`, `data:image/svg+xml` and **inline `<svg>`**.
+- **Images**: `<img>` over http(s) + `data:` (PNG/JPEG). **SVG** via
+  `<img *.svg>`, `data:image/svg+xml` and **inline `<svg>`** is laid out at
+  its intrinsic size and not drawn.
   **`<picture>`/`<source>`/`srcset`** (round 195): a `<source>` whose `media`
   matches the current viewport wins over the `<img>`'s own fallback `src` —
   only the first candidate of a matching `<source>`'s `srcset` is taken (no
@@ -971,8 +940,8 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   supported, and the three supported ones never mix with each other, with
   filter/opacity/mask-image on the same element, or (for scale) with a
   negative, axis-flipping factor.
-  SVG has no `<filter>`/`<mask>`/`<pattern>`/embedded `<image>`/`<text>`, and a
-  per-page image budget caps very icon-heavy pages.
+  SVG is not drawn at all (it only takes its box), and a per-page image
+  budget caps very icon-heavy pages.
 - `::before`/`::after` generated content is synthesised for strings,
   `counter()` and `counters()` (rounds 177, 187). `attr()`, `url()`, the quote
   keywords and the rest of the content grammar drop the declaration, same as
@@ -1117,16 +1086,10 @@ capped (each confirmed live against a synthetic reproduction, not assumed):
   nothing in that per-pixel loop checked it. Fixed by normalising a
   background-image tile to a concrete `*image.NRGBA` once, before it is
   stamped, instead of once per stamped pixel.
-- **SVG rasterisation cost scales with output pixel area** — a large,
-  gradient-filled decorative SVG (a background pattern, a hero
-  illustration) could previously cost several seconds regardless of how
-  modest its on-page footprint looked, with no ceiling as that area grows.
-  `svgToBitmap` (the screen-render path) now rasterises above a pixel-area
-  budget at a reduced resolution and upscales to the requested size, the
-  same way a mismatched-size background image or `<img>` already does.
-  The separately exported `RasterizeSVG` (used by the PDF/office vector
-  export, which needs the exact size asked for at print density) is
-  deliberately NOT capped.
+- **SVG is never rasterised**: an SVG document is read for its size only
+  (`svgIntrinsic`), one pass of the XML decoder with no recursion, so a
+  drawing that references itself or grows exponentially through `<use>` costs
+  what its bytes cost to read.
 - **WebAssembly** (round 189) is arbitrary bytecode execution from an
   untrusted page, audited as its own category: a module-size cap bounds
   `compile()`'s input, a memory-growth cap bounds a hostile module's own

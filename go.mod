@@ -4,7 +4,6 @@ go 1.27.5
 
 require (
 	github.com/go-gfx/gfx v0.37.0
-	github.com/go-gfx/oksvg v0.4.0
 	github.com/go-opentype/fonts v0.14.0
 	github.com/go-opentype/opentype v0.21.1
 	github.com/go-pdfkit/pdfkit v0.21.0
@@ -12,7 +11,6 @@ require (
 	github.com/go-widgets/painter v0.16.0
 	github.com/hajimehoshi/ekuma v0.6.0-alpha.0.20261215095904-1152e75a27ca
 	github.com/refraction-networking/utls v1.8.2
-	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261211175646-6ecee1051c3c
 	golang.org/x/image v0.47.0

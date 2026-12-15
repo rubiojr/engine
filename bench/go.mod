@@ -17,7 +17,6 @@ require (
 	github.com/andybalholm/brotli v1.2.8 // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/go-gfx/gfx v0.37.0 // indirect
-	github.com/go-gfx/oksvg v0.4.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
 	github.com/go-opentype/fonts v0.14.0 // indirect
 	github.com/go-opentype/opentype v0.21.1 // indirect
@@ -25,7 +24,6 @@ require (
 	github.com/hajimehoshi/ekuma v0.6.0-alpha.0.20261215095904-1152e75a27ca // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
-	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261211175646-6ecee1051c3c // indirect

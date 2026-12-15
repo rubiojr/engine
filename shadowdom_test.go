@@ -148,12 +148,13 @@ func TestShadowDOMPlainPageUnaffected(t *testing.T) {
 // limitation (see layout.formControlDefaultSize's "button" case), which is
 // why the host here is a plain custom element, not a <button>.
 func TestShadowDOMInlineSVGIsDiscoveredForRasterization(t *testing.T) {
+	paintSVGsRed(t) // the engine does not draw SVG: show where it was laid out
 	src := `<html><body style="margin:0;background:#000">` +
 		`<my-icon><template shadowrootmode="open">` +
 		`<svg width="20" height="20" viewBox="0 0 20 20"><rect width="20" height="20" fill="#ff0000"/></svg>` +
 		`</template></my-icon></body></html>`
 	img := renderHTMLTest(t, src, 40, 40)
-	assertPixel(t, img, 10, 10, 0xff, 0x00, 0x00, "shadow-hosted inline <svg> should rasterize its red rect, not paint as empty background")
+	assertPixel(t, img, 10, 10, 0xff, 0x00, 0x00, "shadow-hosted inline <svg> should be found and given its box, not left as empty background")
 }
 
 // TestShadowHostGetComputedStyleAndRect guards layout.BuildIndex's own

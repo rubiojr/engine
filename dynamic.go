@@ -35,16 +35,13 @@ type renderPass struct {
 	imgSize map[*dom.Node][2]float64
 	imgs    map[*dom.Node]image.Image
 	bgImgs  map[string]image.Image
-	// vecs are the vector forms of the SVG bitmaps in imgs and bgImgs, for
-	// PaintVector.
-	vecs paint.VectorImages
 }
 
-// loadAllImages fills the pass's image maps: the replaced elements', the
-// backgrounds', and the vector forms of the SVGs among them.
+// loadAllImages fills the pass's image maps: the replaced elements' and the
+// backgrounds'.
 func (e *Engine) loadAllImages(ctx context.Context, doc *Document, rp *renderPass, viewportW int) {
-	rp.imgSize, rp.imgs, rp.vecs = e.loadImagesVec(ctx, doc, rp.sm, viewportW)
-	rp.bgImgs = e.loadBackgroundImagesVec(ctx, doc, rp.sm, rp.vecs)
+	rp.imgSize, rp.imgs = e.loadImages(ctx, doc, rp.sm, viewportW)
+	rp.bgImgs = e.loadBackgroundImages(ctx, doc, rp.sm)
 }
 
 // layoutMetrics implements js.Metrics: it answers getBoundingClientRect /

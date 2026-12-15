@@ -187,9 +187,10 @@ func TestImageDocumentTitleAndURL(t *testing.T) {
 
 // TestSVGResponseUnaffected: an image/svg+xml response is NOT wrapped in an
 // image document — it flows through the existing inline-<svg> path unchanged, so
-// its shape renders (non-white pixels) and the document HTML is the served SVG,
-// not a synthesised <img> card.
+// its box is laid out (painted red here, since the engine does not draw SVG)
+// and the document HTML is the served SVG, not a synthesised <img> card.
 func TestSVGResponseUnaffected(t *testing.T) {
+	paintSVGsRed(t)
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="100" fill="#c02020"/></svg>`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
@@ -209,7 +210,7 @@ func TestSVGResponseUnaffected(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l, _ := contentBandExtent(img, nonWhite); l < 0 {
-		t.Error("served SVG rendered blank; the inline-<svg> path should have drawn its rect")
+		t.Error("served SVG rendered blank; the inline-<svg> path should have laid out its box")
 	}
 }
 

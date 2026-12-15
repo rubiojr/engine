@@ -51,7 +51,7 @@ type VectorShape struct {
 	Gradient *Shading
 	Clips    []VectorClip
 	// Keys are the keys of the SVG element the shape was drawn for and of its
-	// ancestors, outermost first (oksvg.SvgPath.Keys): an element's key is its
+	// ancestors, outermost first: an element's key is its
 	// position among the document's elements in document order.
 	Keys []int
 }

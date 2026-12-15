@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-gfx/oksvg"
-
 	"github.com/go-webengine/engine/css"
 	"github.com/go-webengine/engine/dom"
 )
@@ -68,20 +66,6 @@ func TestAttrDim(t *testing.T) {
 	}
 }
 
-// --- colorHex -------------------------------------------------------------
-
-func TestColorHex(t *testing.T) {
-	if got := colorHex(nil); got != "" {
-		t.Errorf("nil style: got %q want empty", got)
-	}
-	if got := colorHex(&css.Style{Color: css.Color{R: 10, G: 126, B: 168, A: 0}}); got != "" {
-		t.Errorf("transparent: got %q want empty", got)
-	}
-	if got := colorHex(&css.Style{Color: css.Color{R: 10, G: 126, B: 168, A: 255}}); got != "#0a7ea8" {
-		t.Errorf("opaque: got %q want #0a7ea8", got)
-	}
-}
-
 // --- usedSize -------------------------------------------------------------
 
 func TestUsedSize(t *testing.T) {
@@ -127,7 +111,7 @@ func TestSerializeSVG(t *testing.T) {
 
 	out := serializeSVG(svg, nil)
 
-	// Mixed-case names restored for the tokens oksvg reads case-sensitively.
+	// Mixed-case names restored: XML reads them case-sensitively.
 	for _, want := range []string{"viewBox=", "<linearGradient", "gradientUnits=", `xmlns="http://www.w3.org/2000/svg"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("serializeSVG missing %q in:\n%s", want, out)
@@ -142,9 +126,9 @@ func TestSerializeSVG(t *testing.T) {
 	if i, j := strings.Index(out, "data-note="), strings.Index(out, "fill="); i < 0 || j < 0 || i > j {
 		t.Errorf("attributes not in sorted order:\n%s", out)
 	}
-	// The serialised text round-trips through the rasteriser.
-	if _, _, _, ok := New().svgToBitmap([]byte(out), nil, 0, 0, 1024, ""); !ok {
-		t.Errorf("serialised SVG did not rasterise:\n%s", out)
+	// The serialised text is a document svgSize reads.
+	if _, _, ok := New().svgSize([]byte(out), nil, 0, 0, 1024); !ok {
+		t.Errorf("serialised SVG has no size:\n%s", out)
 	}
 }
 
@@ -204,258 +188,134 @@ func TestSerializeSVGEscapesText(t *testing.T) {
 	}
 }
 
-// --- sanitizeSVGRoot ------------------------------------------------------
+// --- svgIntrinsic ---------------------------------------------------------
 
-func TestSanitizeSVGRoot(t *testing.T) {
-	// Unit/percent width+height are stripped; an existing viewBox is kept; the
-	// non-px own-size is reported as 0 (needs context we resolve elsewhere).
-	in := `<svg width="100%" height="1.33em" viewBox="0 0 10 10"><rect/></svg>`
-	outB, ow, oh := sanitizeSVGRoot([]byte(in))
-	out := string(outB)
-	if strings.Contains(out, "width=") || strings.Contains(out, "height=") {
-		t.Errorf("width/height not stripped: %s", out)
-	}
-	if !strings.Contains(out, `viewBox="0 0 10 10"`) {
-		t.Errorf("viewBox lost: %s", out)
-	}
-	if ow != 0 || oh != 0 {
-		t.Errorf("non-px own-size should be 0, got %v,%v", ow, oh)
-	}
-	// px own-size (unitless + explicit px) is reported; no viewBox present so one
-	// is synthesised from it.
-	in = `<svg width="40px" height="30"><rect/></svg>`
-	outB, ow, oh = sanitizeSVGRoot([]byte(in))
-	out = string(outB)
-	if !strings.Contains(out, `viewBox="0 0 40 30"`) {
-		t.Errorf("viewBox not synthesised: %s", out)
-	}
-	if ow != 40 || oh != 30 {
-		t.Errorf("own-size: got %v,%v want 40,30", ow, oh)
-	}
-	// Input without a root <svg> is returned unchanged.
-	if got, _, _ := sanitizeSVGRoot([]byte("<div>x</div>")); string(got) != "<div>x</div>" {
-		t.Errorf("non-svg changed: %q", string(got))
-	}
-	// Own width alone (no height) is still reported (the caller derives the other
-	// axis from the viewBox aspect ratio).
-	if _, ow, oh := sanitizeSVGRoot([]byte(`<svg width="24" viewBox="0 0 48 12"><rect/></svg>`)); ow != 24 || oh != 0 {
-		t.Errorf("width-only own-size: got %v,%v want 24,0", ow, oh)
-	}
-	// End to end: a px-sized, viewBox-less SVG (which oksvg would reject) now
-	// rasterises via the synthesised viewBox at its own intrinsic size.
-	e := New()
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect x="0" y="0" width="20" height="20" fill="#334455"/></svg>`
-	if _, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 1024, ""); !ok || w != 20 || h != 20 {
-		t.Errorf("px-sized viewBox-less SVG failed: ok=%v w=%d h=%d", ok, w, h)
-	}
-}
+func TestSVGIntrinsic(t *testing.T) {
+	const ns = `xmlns="http://www.w3.org/2000/svg"`
+	cases := []struct {
+		name, svg string
+		w, h      int
+		ok        bool
+	}{
+		// The root's own px size is the intrinsic size; the viewBox is only
+		// its coordinate system. The go.dev icon case: 16x16, not 568x501.
+		{"own size over a large viewBox", `<svg ` + ns + ` width="16" height="16" viewBox="0 0 568 501"><rect/></svg>`, 16, 16, true},
+		{"px unit and unitless", `<svg ` + ns + ` width="40px" height="30"><rect/></svg>`, 40, 30, true},
+		// One own axis derives the other from the viewBox's ratio.
+		{"width only", `<svg ` + ns + ` width="30" viewBox="0 0 40 20"/>`, 30, 15, true},
+		{"height only", `<svg ` + ns + ` height="10" viewBox="0 0 40 20"/>`, 20, 10, true},
+		// A length that is not px is no fixed size: the viewBox stands in.
+		{"percent and em", `<svg ` + ns + ` width="100%" height="1.33em" viewBox="0 0 10 12"/>`, 10, 12, true},
+		{"points", `<svg ` + ns + ` width="489pt" height="153.4pt" viewBox="0 0 489 153.4"/>`, 489, 153, true},
+		{"viewBox with commas", `<svg ` + ns + ` viewBox="0,0, 24 ,36"/>`, 24, 36, true},
+		{"fractions round", `<svg ` + ns + ` viewBox="0 0 23.6 9.4"/>`, 24, 9, true},
+		// The root decides: a nested <svg> has its own viewport.
+		{"nested svg", `<svg ` + ns + ` viewBox="0 0 100 50"><svg width="9" height="9" viewBox="0 0 9 9"/></svg>`, 100, 50, true},
+		{"xml declaration and comment first", `<?xml version="1.0" encoding="UTF-8"?><!-- c --><svg ` + ns + ` viewBox="0 0 7 8"/>`, 7, 8, true},
+		{"declared latin-1", "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><svg " + ns + " viewBox=\"0 0 7 8\"><title>caf\xe9</title></svg>", 7, 8, true},
+		// A broken viewBox counts as none.
+		{"own size, zero viewBox", `<svg ` + ns + ` width="20" height="10" viewBox="0 0 0 0"/>`, 20, 10, true},
+		{"own size, three-number viewBox", `<svg ` + ns + ` width="20" height="10" viewBox="0 0 5"/>`, 20, 10, true},
 
-// TestSVGIntrinsicFromOwnSize verifies that an SVG's own root width/height (in
-// px) are its intrinsic display size — the viewBox is only its coordinate
-// system. This is the go.dev icon case: <svg width="16" height="16"
-// viewBox="0 0 568 501"> must render 16×16, not 568×501.
-func TestSVGIntrinsicFromOwnSize(t *testing.T) {
-	e := New()
-	// Own size drives the intrinsic; a large viewBox does not.
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 568 501"><rect width="568" height="501" fill="#1185fe"/></svg>`
-	img, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 1024, "")
-	if !ok || w != 16 || h != 16 {
-		t.Fatalf("own-size intrinsic: ok=%v w=%d h=%d want 16x16", ok, w, h)
+		{"no size at all", `<svg ` + ns + `><rect/></svg>`, 0, 0, false},
+		{"width only, no viewBox", `<svg ` + ns + ` width="20"><rect/></svg>`, 0, 0, false},
+		{"negative viewBox size", `<svg ` + ns + ` viewBox="0 0 -5 10"/>`, 0, 0, false},
+		{"viewBox of words", `<svg ` + ns + ` viewBox="a b c d"/>`, 0, 0, false},
+		{"infinite viewBox", `<svg ` + ns + ` viewBox="0 0 Inf Inf"/>`, 0, 0, false},
+		{"lowercase viewbox", `<svg ` + ns + ` viewbox="0 0 5 5"/>`, 0, 0, false},
+		{"not XML", `not svg <<<`, 0, 0, false},
+		{"empty", ``, 0, 0, false},
+		{"only a comment", `<!-- nothing -->`, 0, 0, false},
+		{"root is not svg", `<html><svg viewBox="0 0 5 5"/></html>`, 0, 0, false},
+		{"unclosed element", `<svg ` + ns + ` viewBox="0 0 5 5"><g>`, 0, 0, false},
+		{"syntax error after the root", `<svg ` + ns + ` viewBox="0 0 5 5"><rect x=1/></svg>`, 0, 0, false},
+		{"unknown encoding", `<?xml version="1.0" encoding="x-nope"?><svg ` + ns + ` viewBox="0 0 5 5"/>`, 0, 0, false},
 	}
-	// The fill still covers the (downscaled) box.
-	if r, g, b, _ := img.At(8, 8).RGBA(); r>>8 != 0x11 || g>>8 != 0x85 || b>>8 != 0xfe {
-		t.Errorf("centre pixel = #%02x%02x%02x want #1185fe", r>>8, g>>8, b>>8)
-	}
-	// One px own axis derives the other from the viewBox aspect (viewBox 40x20 =>
-	// 2:1, so width 30 -> height 15).
-	if _, w, h, ok := e.svgToBitmap([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="30" viewBox="0 0 40 20"><rect width="40" height="20"/></svg>`), nil, 0, 0, 1024, ""); !ok || w != 30 || h != 15 {
-		t.Errorf("width-only intrinsic aspect: ok=%v w=%d h=%d want 30x15", ok, w, h)
-	}
-	// Height-only own axis likewise (viewBox 40x20 => height 10 -> width 20).
-	if _, w, h, ok := e.svgToBitmap([]byte(`<svg xmlns="http://www.w3.org/2000/svg" height="10" viewBox="0 0 40 20"><rect width="40" height="20"/></svg>`), nil, 0, 0, 1024, ""); !ok || w != 20 || h != 10 {
-		t.Errorf("height-only intrinsic aspect: ok=%v w=%d h=%d want 20x10", ok, w, h)
-	}
-}
-
-// --- svgToBitmap: rasterise + error paths ---------------------------------
-
-func TestSVGToBitmapErrors(t *testing.T) {
-	e := New()
-	// Not XML at all -> parse error -> false.
-	if _, _, _, ok := e.svgToBitmap([]byte("not svg <<<"), nil, 0, 0, 1024, ""); ok {
-		t.Error("garbage parsed as SVG")
-	}
-	// Well-formed but no viewBox and no width/height -> zero intrinsic -> false.
-	if _, _, _, ok := e.svgToBitmap([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>`), nil, 0, 0, 1024, ""); ok {
-		t.Error("sizeless SVG unexpectedly rasterised")
-	}
-	// A non-finite viewBox overflows the raster dimensions; the render degrades
-	// without leaking a panic.
-	inf := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e400 1e400"><rect width="1" height="1" fill="#000"/></svg>`
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Fatalf("svgToBitmap leaked a panic: %v", r)
-			}
-		}()
-		e.svgToBitmap([]byte(inf), nil, 0, 0, 1024, "")
-	}()
-
-	// The recover guard turns a panic from the raster step (rasterx panics on
-	// some degenerate geometries) into a clean false, never crashing the render.
-	orig := svgRasterizer
-	svgRasterizer = func(_ *oksvg.SvgIcon, _, _, _, _ int) image.Image { panic("boom") }
-	defer func() { svgRasterizer = orig }()
-	good := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`
-	if img, _, _, ok := e.svgToBitmap([]byte(good), nil, 0, 0, 1024, ""); ok || img != nil {
-		t.Errorf("recover guard failed: ok=%v img=%v", ok, img != nil)
-	}
-}
-
-func TestSVGToBitmapCurrentColor(t *testing.T) {
-	e := New()
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">` +
-		`<rect x="0" y="0" width="10" height="10" fill="currentColor"/></svg>`
-	img, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 1024, "#0a7ea4")
-	if !ok || w != 10 || h != 10 {
-		t.Fatalf("rasterise failed ok=%v w=%d h=%d", ok, w, h)
-	}
-	r, g, b, a := img.At(5, 5).RGBA()
-	if r>>8 != 0x0a || g>>8 != 0x7e || b>>8 != 0xa4 || a>>8 != 0xff {
-		t.Errorf("currentColor not applied: got R%d G%d B%d A%d", r>>8, g>>8, b>>8, a>>8)
-	}
-}
-
-func TestSVGToBitmapMaxDim(t *testing.T) {
-	e := New()
-	// A viewBox far larger than maxSVGDim is clamped, not allocated verbatim.
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100000 100000"><rect width="100000" height="100000" fill="#123456"/></svg>`
-	img, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 0, "")
-	if !ok {
-		t.Fatal("clamped raster failed")
-	}
-	if w > maxSVGDim || h > maxSVGDim {
-		t.Errorf("dimension not clamped: %dx%d", w, h)
-	}
-	// The reported display size (w,h) stays the full maxSVGDim×maxSVGDim —
-	// only the ACTUAL bitmap is additionally bounded by maxSVGRasterPixels
-	// (see its own doc comment), a separate, narrower, area-based budget.
-	// 4096x4096 is nowhere near equal to that budget, so the bitmap here
-	// must come back SMALLER than w,h, not equal to it.
-	if area := img.Bounds().Dx() * img.Bounds().Dy(); area > maxSVGRasterPixels {
-		t.Errorf("bitmap area %d exceeds maxSVGRasterPixels %d", area, maxSVGRasterPixels)
-	}
-	if img.Bounds().Dx() >= w || img.Bounds().Dy() >= h {
-		t.Errorf("bitmap bounds %v should be SMALLER than the reported %dx%d at this size", img.Bounds(), w, h)
-	}
-}
-
-// TestSVGToBitmapRasterAreaCapPreservesReportedSize is the direct regression
-// for maxSVGRasterPixels: a large, ordinary (not pathologically oversized —
-// nowhere near maxSVGDim) requested size past the area budget must still
-// report the FULL requested display size via w,h (so layout is unaffected),
-// while the actual bitmap comes back smaller, same aspect ratio, and still
-// correctly filled (not blank) — confirming this is a resolution reduction,
-// not a silent failure.
-func TestSVGToBitmapRasterAreaCapPreservesReportedSize(t *testing.T) {
-	e := New()
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">` +
-		`<rect width="1000" height="1000" fill="#123456"/></svg>`
-	img, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 0, "")
-	if !ok {
-		t.Fatal("raster failed")
-	}
-	if w != 1000 || h != 1000 {
-		t.Fatalf("reported size = %dx%d, want 1000x1000 (the area cap must not change what layout is told)", w, h)
-	}
-	b := img.Bounds()
-	if area := b.Dx() * b.Dy(); area > maxSVGRasterPixels {
-		t.Errorf("bitmap area %d exceeds maxSVGRasterPixels %d", area, maxSVGRasterPixels)
-	}
-	if b.Dx() >= w {
-		t.Errorf("bitmap width %d should be SMALLER than the reported %d (1000x1000 = 1,000,000px is well past the %d budget)", b.Dx(), w, maxSVGRasterPixels)
-	}
-	// Same aspect ratio (1:1 source), within integer rounding.
-	if d := b.Dx() - b.Dy(); d < -1 || d > 1 {
-		t.Errorf("bitmap %v lost the 1:1 aspect ratio", b)
-	}
-	// Still correctly filled, not a blank/failed raster at the reduced size.
-	r, g, bl, a := img.At(b.Dx()/2, b.Dy()/2).RGBA()
-	if a>>8 != 255 || r>>8 != 0x12 || g>>8 != 0x34 || bl>>8 != 0x56 {
-		t.Errorf("centre pixel = R%d G%d B%d A%d, want #123456 opaque", r>>8, g>>8, bl>>8, a>>8)
-	}
-}
-
-// gradientHeavySVG builds a synthetic decorative SVG with n stacked
-// radial-gradient-filled layers over the whole viewBox — calibrated to land
-// in the same per-pixel-cost ballpark FIDELITY.md's own profiling found on a
-// real page (round 168/169: rasterx.ColorFuncImage.At, i.e. per-pixel
-// gradient-colour sampling, ~84% of a real decorative SVG's render time),
-// since the exact original asset is no longer available to re-fetch (the
-// source page has since changed). A single large gradient fill alone (one
-// layer) measured too fast (tens of ms) to be a meaningful benchmark
-// baseline; stacking layers reproduces a realistic per-pixel cost without
-// needing the exact original file.
-func gradientHeavySVG(n int) string {
-	var b strings.Builder
-	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1158 598"><defs>`)
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, `<radialGradient id="g%d" cx="%d%%" cy="%d%%"><stop offset="0%%" stop-color="#000"/><stop offset="100%%" stop-color="#eee"/></radialGradient>`, i, 10+i, 90-i)
-	}
-	b.WriteString(`</defs>`)
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, `<rect x="0" y="0" width="1158" height="598" fill="url(#g%d)" opacity="0.3"/>`, i)
-	}
-	b.WriteString(`</svg>`)
-	return b.String()
-}
-
-// BenchmarkSVGToBitmapGradientHeavy exercises the path maxSVGRasterPixels
-// bounds: a large (1158x598, nowhere near maxSVGDim) gradient-heavy
-// decorative SVG, at its full on-page size — the shape round 168/169's own
-// profiling found taking 5.7s on a real page, confirmed proportional to
-// output area (half-linear-size 1.3s, quarter-linear-size 0.3s).
-func BenchmarkSVGToBitmapGradientHeavy(b *testing.B) {
-	svg := []byte(gradientHeavySVG(20))
-	e := New()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, _, _, ok := e.svgToBitmap(svg, nil, 1158, 598, 0, ""); !ok {
-			b.Fatal("raster failed")
+	for _, c := range cases {
+		w, h, ok := svgIntrinsic([]byte(c.svg))
+		if w != c.w || h != c.h || ok != c.ok {
+			t.Errorf("%s: got %dx%d ok=%v, want %dx%d ok=%v", c.name, w, h, ok, c.w, c.h, c.ok)
 		}
 	}
 }
 
-// BenchmarkSVGToBitmapGradientHeavyUncapped is BenchmarkSVGToBitmapGradientHeavy's
-// own before/after baseline: the SAME content at the SAME full size via the
-// separately exported RasterizeSVG, which maxSVGRasterPixels deliberately
-// does NOT apply to (see that constant's own doc comment) — the uncapped
-// cost this round's fix bounds svgToBitmap away from. Keeping both
-// benchmarks committed, rather than a one-off git-stash comparison, makes
-// the fix's real effect re-checkable after any future change to either path.
-func BenchmarkSVGToBitmapGradientHeavyUncapped(b *testing.B) {
-	svg := []byte(gradientHeavySVG(20))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, ok := RasterizeSVG(svg, 1158, 598, ""); !ok {
-			b.Fatal("raster failed")
-		}
+// A document that once sent the SVG rasteriser into unbounded recursion (a
+// <use> that names its own ancestor) and one that grew exponentially (each
+// level used twice by the next) are only read for their size now.
+func TestSVGIntrinsicIgnoresWhatTheDrawingDoes(t *testing.T) {
+	cycle := `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><defs><g id="a"><use href="#a"/></g></defs><use href="#a"/></svg>`
+	if w, h, ok := svgIntrinsic([]byte(cycle)); !ok || w != 10 || h != 10 {
+		t.Errorf("self-referencing <use>: got %dx%d ok=%v, want 10x10", w, h, ok)
+	}
+	var sb strings.Builder
+	sb.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><g id="l0"><rect width="1" height="1"/></g>`)
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&sb, `<g id="l%d"><use href="#l%d"/><use href="#l%d"/></g>`, i, i-1, i-1)
+	}
+	sb.WriteString(`</defs><use href="#l40"/></svg>`)
+	if w, h, ok := svgIntrinsic([]byte(sb.String())); !ok || w != 10 || h != 10 {
+		t.Errorf("40 doubling levels of <use>: got %dx%d ok=%v, want 10x10", w, h, ok)
 	}
 }
 
-// TestSVGToBitmapRasterAreaCapNoOpBelowBudget confirms the common case (an
-// ordinary icon-sized SVG) takes the EXACT same path as before this cap
-// existed: no scaling, bitmap bounds equal to the reported size.
-func TestSVGToBitmapRasterAreaCapNoOpBelowBudget(t *testing.T) {
-	e := New()
-	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">` +
-		`<rect width="24" height="24" fill="#123456"/></svg>`
-	img, w, h, ok := e.svgToBitmap([]byte(svg), nil, 0, 0, 0, "")
-	if !ok || w != 24 || h != 24 {
-		t.Fatalf("ok=%v w=%d h=%d, want true 24x24", ok, w, h)
+// paintSVGsRed makes the bitmap standing for every SVG solid red for the rest
+// of the test, so that the box an SVG was laid out in shows in the painted
+// page.
+func paintSVGsRed(t *testing.T) {
+	t.Helper()
+	svgStandIn = func(w, h int) image.Image {
+		img := svgBlank(w, h).(*image.RGBA)
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i], img.Pix[i+3] = 0xff, 0xff
+		}
+		return img
 	}
-	if b := img.Bounds(); b.Dx() != 24 || b.Dy() != 24 {
-		t.Errorf("bitmap bounds %v, want exactly 24x24 (well under the area budget, must be a no-op)", b)
+	t.Cleanup(func() { svgStandIn = svgBlank })
+}
+
+// --- svgSize, svgBlank ----------------------------------------------------
+
+func TestSVGSizeHoldsEachAxisToMaxDim(t *testing.T) {
+	e := New()
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100000 50"><rect/></svg>`
+	w, h, ok := e.svgSize([]byte(svg), nil, 0, 0, 0)
+	if !ok || w != maxSVGDim || h != 50 {
+		t.Errorf("got %dx%d ok=%v, want %dx50", w, h, ok, maxSVGDim)
+	}
+	// The element's own width and height attributes come before the
+	// document's size.
+	if w, h, ok := e.svgSize([]byte(svg), nil, 60, 30, 1024); !ok || w != 60 || h != 30 {
+		t.Errorf("with attributes: got %dx%d ok=%v, want 60x30", w, h, ok)
+	}
+	if _, _, ok := e.svgSize([]byte(`<svg/>`), nil, 60, 30, 1024); ok {
+		t.Error("a document with no intrinsic size was given one")
+	}
+}
+
+func TestSVGBlank(t *testing.T) {
+	// Within the budget the bitmap has the size asked for, and no pixels.
+	img := svgBlank(64, 32)
+	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 32 {
+		t.Errorf("bounds = %v, want 64x32", b)
+	}
+	for _, p := range img.(*image.RGBA).Pix {
+		if p != 0 {
+			t.Fatal("the blank bitmap has a pixel")
+		}
+	}
+	if b := svgBlank(500, 500).Bounds(); b.Dx() != 500 || b.Dy() != 500 {
+		t.Errorf("a bitmap of exactly the budget was reduced to %v", b)
+	}
+	// Past it the bitmap shrinks and keeps the ratio.
+	b := svgBlank(maxSVGDim, maxSVGDim/2).Bounds()
+	if area := b.Dx() * b.Dy(); area > maxSVGBlankPixels+b.Dx()+b.Dy() {
+		t.Errorf("bitmap of %v is past the budget of %d pixels", b, maxSVGBlankPixels)
+	}
+	if b.Dx() != 2*b.Dy() && b.Dx() != 2*b.Dy()+1 && b.Dx() != 2*b.Dy()-1 {
+		t.Errorf("bitmap of %v lost the 2:1 ratio", b)
+	}
+	if b := svgBlank(maxSVGDim, 1).Bounds(); b.Dx() < 1 || b.Dy() != 1 {
+		t.Errorf("a one-pixel-high bitmap came out as %v", b)
 	}
 }
 
@@ -489,30 +349,20 @@ func TestDecodeDataURISVG(t *testing.T) {
 
 // --- end-to-end: inline <svg> intrinsic-size layout -----------------------
 
-func TestInlineSVGIntrinsicLayout(t *testing.T) {
-	// An inline <svg> with no CSS size lays out at its viewBox intrinsic size and
-	// paints (a solid-filled rect is sampled at a known interior pixel).
-	html := `<!doctype html><html><body style="margin:0;background:#fff">` +
-		`<svg viewBox="0 0 40 40"><rect x="0" y="0" width="40" height="40" fill="#12ab34"/></svg>` +
-		`</body></html>`
-	img := renderHTMLTest(t, html, 200, 100)
-	// Intrinsic 40x40 at the top-left; centre pixel is the fill colour.
-	assertPixel(t, img, 20, 20, 0x12, 0xab, 0x34, "inline svg fill")
-	// Just outside the 40px box stays white (the box did not overflow to 200px).
-	assertPixel(t, img, 60, 20, 0xff, 0xff, 0xff, "outside svg box white")
-}
+// An SVG is laid out at its size and painted as nothing: the engine does not
+// draw SVG. Each test below reads the size off where the next box lands.
 
-func TestInlineSVGCSSClassFill(t *testing.T) {
-	// A <rect> painted purely via a CSS class (Tailwind's `fill-*` idiom, no
-	// `fill=` attribute at all) picks up the cascaded colour instead of
-	// rasterising with SVG's initial fill (black) — confirmed load-bearing
-	// live on tailwindcss.com's own nav icons and logo mark (engine#126).
+func TestInlineSVGIntrinsicLayout(t *testing.T) {
+	// An inline <svg> with no CSS size lays out at its viewBox's size.
 	html := `<!doctype html><html><body style="margin:0;background:#fff">` +
-		`<style>.blue{fill:#1e90ff}</style>` +
-		`<svg viewBox="0 0 40 40"><rect class="blue" width="40" height="40"/></svg>` +
-		`</body></html>`
-	img := renderHTMLTest(t, html, 100, 100)
-	assertPixel(t, img, 20, 20, 0x1e, 0x90, 0xff, "CSS-class fill on inline svg")
+		`<div style="display:flex">` +
+		`<svg viewBox="0 0 40 40"><rect x="0" y="0" width="40" height="40" fill="#12ab34"/></svg>` +
+		`<div style="width:10px;height:10px;background:#ff00ff"></div>` +
+		`</div></body></html>`
+	img := renderHTMLTest(t, html, 200, 100)
+	assertPixel(t, img, 20, 20, 0xff, 0xff, 0xff, "the svg itself paints nothing")
+	assertPixel(t, img, 45, 5, 0xff, 0x00, 0xff, "sibling starts where the 40px svg ends")
+	assertPixel(t, img, 55, 5, 0xff, 0xff, 0xff, "and is 10px wide")
 }
 
 func TestFlexRowSVGSiblingNotOverlapped(t *testing.T) {
@@ -539,28 +389,32 @@ func TestFlexRowSVGSiblingNotOverlapped(t *testing.T) {
 		`</div>` +
 		`</body></html>`
 	img := renderHTMLTest(t, html, 200, 30)
-	assertPixel(t, img, 50, 10, 0x1e, 0x90, 0xff, "svg sized by CSS alone, no width/height attrs")
+	assertPixel(t, img, 50, 10, 0xff, 0xff, 0xff, "the svg itself paints nothing")
+	assertPixel(t, img, 95, 5, 0xff, 0xff, 0xff, "svg sized by CSS alone, no width/height attrs: 100px wide")
 	assertPixel(t, img, 105, 5, 0xff, 0x00, 0xff, "sibling positioned AFTER the svg, not overlapping it")
 }
 
 // --- end-to-end: <img src=svg> sized by width/height attrs ----------------
 
 func TestImgSVGAttrSizing(t *testing.T) {
-	// A 10x10-viewBox green SVG requested at width/height 50 fills a 50x50 box.
+	// A 10x10-viewBox SVG requested at width/height 50 takes a 50x50 box.
 	html := `<!doctype html><html><body style="margin:0;background:#fff">` +
+		`<div style="display:flex">` +
 		`<img width="50" height="50" src="data:image/svg+xml,` +
 		`%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2010%2010'%3E` +
-		`%3Crect%20width='10'%20height='10'%20fill='%2300cc44'/%3E%3C/svg%3E"></body></html>`
+		`%3Crect%20width='10'%20height='10'%20fill='%2300cc44'/%3E%3C/svg%3E">` +
+		`<div style="width:10px;height:10px;background:#ff00ff"></div>` +
+		`</div></body></html>`
 	img := renderHTMLTest(t, html, 200, 120)
-	assertPixel(t, img, 25, 25, 0x00, 0xcc, 0x44, "img svg fill at 50px")
-	assertPixel(t, img, 70, 25, 0xff, 0xff, 0xff, "beyond 50px box white")
+	assertPixel(t, img, 25, 25, 0xff, 0xff, 0xff, "the svg itself paints nothing")
+	assertPixel(t, img, 55, 5, 0xff, 0x00, 0xff, "sibling starts where the 50px image ends")
 }
 
 // --- end-to-end: broken inline <svg> degrades to empty (no crash) ---------
 
 func TestBrokenSVGRendersEmpty(t *testing.T) {
-	// An <svg> with neither viewBox nor size cannot be rasterised: the page still
-	// renders (white), never crashes.
+	// An <svg> with neither viewBox nor size has no intrinsic size: the page
+	// still renders (white), never crashes.
 	html := `<!doctype html><html><body style="margin:0;background:#fff">` +
 		`<svg><rect fill="#ff0000"/></svg></body></html>`
 	img := renderHTMLTest(t, html, 120, 80)
@@ -577,51 +431,4 @@ func renderHTMLTest(t *testing.T, html string, w, h int) *image.RGBA {
 		t.Fatalf("render: %v", err)
 	}
 	return img
-}
-
-// --- golden: inline SVG with gradient, stroke, path, viewBox scaling ------
-
-func TestSVGGolden(t *testing.T) {
-	img := renderFixture(t, "svg_golden.html", 200, 140)
-
-	d := func(a, b uint8) int {
-		if a > b {
-			return int(a - b)
-		}
-		return int(b - a)
-	}
-	near := func(x, y int, r, g, b uint8, tol int, what string) {
-		c := img.RGBAAt(x, y)
-		if d(c.R, r) > tol || d(c.G, g) > tol || d(c.B, b) > tol {
-			t.Errorf("%s: (%d,%d) = #%02x%02x%02x want ~#%02x%02x%02x (tol %d)", what, x, y, c.R, c.G, c.B, r, g, b, tol)
-		}
-	}
-
-	// viewBox 0..50 rendered at 100x100 => 2x scale.
-	// Gradient rect (top half, black->white left->right), sampled clear of the
-	// red triangle: left near-black, right near-white.
-	near(4, 8, 0, 0, 0, 12, "gradient left black")
-	near(95, 8, 255, 255, 255, 12, "gradient right white")
-	// Solid blue rect (bottom half, viewBox y25-50 => pixels y50-100), sampled
-	// well clear of the centred circle.
-	near(12, 90, 0x22, 0x44, 0xcc, 8, "solid blue rect")
-	// Red triangle interior (apex viewBox(25,6)->pixel(50,12); body around y=25px).
-	near(50, 26, 0xee, 0, 0, 20, "red triangle fill")
-	// currentColor stroke of the circle (centre viewBox(25,37)->pixel(50,74),
-	// r8->16px; left stroke around x=34px) is the div's teal #0a7ea4.
-	near(34, 74, 0x0a, 0x7e, 0xa4, 40, "currentColor stroke teal")
-	// The stroke is 3 user units wide under the viewBox's 2x: 6 pixels, as a
-	// browser draws it (SVG 1.1 §7.6: lengths are in the transformed user
-	// space; oksvg before v0.3.0 stroked at 3).
-	teal := 0
-	for x := 26; x < 42; x++ {
-		if c := img.RGBAAt(x, 74); d(c.R, 0x0a) < 24 && d(c.G, 0x7e) < 24 && d(c.B, 0xa4) < 24 {
-			teal++
-		}
-	}
-	if teal < 5 || teal > 7 {
-		t.Errorf("the circle's stroke is %d pixels wide on row 74, want 6", teal)
-	}
-
-	checkGolden(t, img, "svg_golden.png")
 }
