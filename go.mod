@@ -3,7 +3,7 @@ module github.com/go-webengine/engine
 go 1.27.5
 
 require (
-	github.com/go-browserhttp/browserhttp v0.2.0
+	github.com/breml/rootcerts v0.3.7
 	github.com/go-gfx/gfx v0.37.0
 	github.com/go-gfx/oksvg v0.4.0
 	github.com/go-gfx/wgsl v0.4.0
@@ -15,6 +15,7 @@ require (
 	github.com/go-pdfkit/reader v0.9.0
 	github.com/go-widgets/painter v0.16.0
 	github.com/hajimehoshi/ekuma v0.6.0-alpha.0.20261215095904-1152e75a27ca
+	github.com/refraction-networking/utls v1.8.2
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
 	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/image v0.47.0
@@ -24,7 +25,6 @@ require (
 
 require (
 	github.com/andybalholm/brotli v1.2.8 // indirect
-	github.com/breml/rootcerts v0.3.7 // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-images/gif v0.2.0 // indirect
@@ -34,7 +34,6 @@ require (
 	github.com/go-macos/objc v0.12.0 // indirect
 	github.com/go-simd/highway v0.0.14 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
-	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/tannevaled/gobig2 v0.2.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

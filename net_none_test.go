@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-browserhttp/browserhttp"
+	"github.com/go-webengine/engine/internal/browserhttp"
 )
 
 // The copy of the User-Agent stays the one the network build sends.

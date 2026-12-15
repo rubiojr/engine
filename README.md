@@ -208,7 +208,7 @@ go run ./cmd/render -file page.html -out out.png
 ## Pipeline
 
 ```
-Fetch (go-browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css: +var()/@media/dark-mode)
+Fetch (internal/browserhttp)  →  Parse (x/net/html → dom)  →  Cascade (css: +var()/@media/dark-mode)
      →  JavaScript (js: ekuma + real DOM + fetch/XHR)
      →  Layout: block · inline · float · flex · grid · table · position (layout)
      ⟲   settle loop: JS reads laid-out metrics → re-cascade + re-layout to a bounded fixpoint

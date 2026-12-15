@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-browserhttp/browserhttp"
+	"github.com/go-webengine/engine/internal/browserhttp"
 )
 
 // defaultUserAgent is the User-Agent New gives an Engine.
