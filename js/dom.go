@@ -93,6 +93,8 @@ func (b *binder) defineText(o *jsvm.Object, n *dom.Node) {
 		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "parentNode", func() jsvm.Value { return b.parentValue(n) }, nil)
 	b.accessor(o, "parentElement", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "nextElementSibling", func() jsvm.Value { return b.wrap(nextElementSibling(n)) }, nil)
+	b.accessor(o, "previousElementSibling", func() jsvm.Value { return b.wrap(prevElementSibling(n)) }, nil)
 	b.accessor(o, "nextSibling", func() jsvm.Value { return b.wrap(nextSibling(n)) }, nil)
 	b.accessor(o, "previousSibling", func() jsvm.Value { return b.wrap(prevSibling(n)) }, nil)
 	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
@@ -128,6 +130,8 @@ func (b *binder) defineComment(o *jsvm.Object, n *dom.Node) {
 		func(v jsvm.Value) { n.Text = v.String() })
 	b.accessor(o, "parentNode", func() jsvm.Value { return b.parentValue(n) }, nil)
 	b.accessor(o, "parentElement", func() jsvm.Value { return b.wrap(elementParent(n)) }, nil)
+	b.accessor(o, "nextElementSibling", func() jsvm.Value { return b.wrap(nextElementSibling(n)) }, nil)
+	b.accessor(o, "previousElementSibling", func() jsvm.Value { return b.wrap(prevElementSibling(n)) }, nil)
 	b.accessor(o, "nextSibling", func() jsvm.Value { return b.wrap(nextSibling(n)) }, nil)
 	b.accessor(o, "previousSibling", func() jsvm.Value { return b.wrap(prevSibling(n)) }, nil)
 	b.accessor(o, "ownerDocument", func() jsvm.Value { return b.documentValue() }, nil)
@@ -579,6 +583,9 @@ func (b *binder) defineElement(o *jsvm.Object, n *dom.Node) {
 		return jsvm.Undefined()
 	})
 	o.Set("scrollIntoView", func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	for _, name := range []string{"scrollTo", "scroll", "scrollBy"} {
+		o.Set(name, func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() })
+	}
 	o.Set("insertAdjacentHTML", func(call jsvm.FunctionCall) jsvm.Value {
 		b.insertAdjacentHTML(n, strings.ToLower(call.Argument(0).String()), call.Argument(1).String())
 		return jsvm.Undefined()
@@ -1336,7 +1343,9 @@ func treeWalkerShows(n *dom.Node, whatToShow int) bool {
 	case dom.Element:
 		return whatToShow&1 != 0
 	case dom.Text:
-		return whatToShow&4 != 0 || whatToShow&128 != 0
+		return whatToShow&4 != 0
+	case dom.Comment:
+		return whatToShow&128 != 0
 	}
 	return false
 }
@@ -1627,12 +1636,19 @@ func (b *binder) installDocument() *jsvm.Object {
 	d.Set("createNodeIterator", func(jsvm.FunctionCall) jsvm.Value { return b.vm.NewObject() })
 	d.Set("createTreeWalker", func(call jsvm.FunctionCall) jsvm.Value {
 		root := b.node(call.Argument(0))
-		if root == nil {
-			root = b.root
-		}
 		whatToShow := 0 // SHOW_ALL (spec default, and what an omitted/undefined argument means)
 		if a := call.Argument(1); !jsvm.IsUndefined(a) {
 			whatToShow = int(a.ToInteger())
+		}
+		if root == nil {
+			if obj, ok := call.Argument(0).(*jsvm.Object); ok {
+				for sr, o := range b.shadowCache {
+					if o == obj {
+						return b.newShadowTreeWalker(sr, o, whatToShow)
+					}
+				}
+			}
+			root = b.root
 		}
 		return b.newTreeWalker(root, whatToShow)
 	})
@@ -1874,6 +1890,11 @@ func lastElementChild(n *dom.Node) *dom.Node {
 
 func siblings(n *dom.Node) []*dom.Node {
 	if n.Parent == nil {
+		// A shadow tree's top-level nodes have no parent node; their
+		// siblings are the shadow root's children.
+		if h := n.ShadowHost; h != nil && h.Shadow != nil {
+			return h.Shadow.Children
+		}
 		return nil
 	}
 	return n.Parent.Children
@@ -2224,4 +2245,66 @@ var reflectedBooleans = map[string]map[string]string{
 	"track":    {"default": "default"},
 	"option":   {"defaultSelected": "selected"},
 	"a":        {},
+}
+
+// newShadowTreeWalker is a TreeWalker whose root is a shadow root: the
+// top-level nodes of a shadow tree have no parent to walk from, so the walk
+// goes over the root's own list of them.
+func (b *binder) newShadowTreeWalker(sr *dom.ShadowRoot, rootObj *jsvm.Object, whatToShow int) *jsvm.Object {
+	var current *dom.Node // nil is the root itself
+	step := func(n *dom.Node) *dom.Node {
+		if n == nil {
+			if len(sr.Children) > 0 {
+				return sr.Children[0]
+			}
+			return nil
+		}
+		if len(n.Children) > 0 {
+			return n.Children[0]
+		}
+		for {
+			sibs := sr.Children
+			if n.Parent != nil {
+				sibs = n.Parent.Children
+			}
+			for i, c := range sibs {
+				if c == n && i+1 < len(sibs) {
+					return sibs[i+1]
+				}
+			}
+			if n.Parent == nil {
+				return nil
+			}
+			n = n.Parent
+		}
+	}
+	o := b.vm.NewObject()
+	o.Set("root", rootObj)
+	b.accessor(o, "currentNode",
+		func() jsvm.Value {
+			if current == nil {
+				return rootObj
+			}
+			return b.wrap(current)
+		},
+		func(v jsvm.Value) {
+			if v == jsvm.Value(rootObj) {
+				current = nil
+			} else if n := b.node(v); n != nil {
+				current = n
+			}
+		})
+	o.Set("nextNode", func(jsvm.FunctionCall) jsvm.Value {
+		for {
+			next := step(current)
+			if next == nil {
+				return jsvm.Null()
+			}
+			current = next
+			if treeWalkerShows(current, whatToShow) {
+				return b.wrap(current)
+			}
+		}
+	})
+	return o
 }

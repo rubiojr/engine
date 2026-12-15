@@ -6,6 +6,7 @@ package js
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"strings"
@@ -227,6 +228,19 @@ func (b *binder) installEventTargets(g *jsvm.Object) {
 // APIs. Present-but-inert beats absent-and-throwing.
 func (b *binder) installStubs(g *jsvm.Object) {
 	noop := func(jsvm.FunctionCall) jsvm.Value { return jsvm.Undefined() }
+	nf := b.vm.NewObject()
+	for name, v := range map[string]int{"FILTER_ACCEPT": 1, "FILTER_REJECT": 2, "FILTER_SKIP": 3, "SHOW_ALL": 0xFFFFFFFF,
+		"SHOW_ELEMENT": 1, "SHOW_TEXT": 4, "SHOW_COMMENT": 128, "SHOW_DOCUMENT": 256, "SHOW_DOCUMENT_FRAGMENT": 1024} {
+		nf.Set(name, v)
+	}
+	g.Set("NodeFilter", nf)
+	// CSS.escape (CSSOM §2.1) and a CSS.supports that knows nothing.
+	cssNS := b.vm.NewObject()
+	cssNS.Set("escape", func(call jsvm.FunctionCall) jsvm.Value {
+		return b.vm.ToValue(cssEscapeIdent(call.Argument(0).String()))
+	})
+	cssNS.Set("supports", func(jsvm.FunctionCall) jsvm.Value { return b.vm.ToValue(false) })
+	g.Set("CSS", cssNS)
 	for _, name := range []string{"scrollTo", "scroll", "scrollBy", "focus", "blur", "moveTo", "resizeTo", "print", "close", "stop"} {
 		g.Set(name, noop)
 	}
@@ -326,10 +340,14 @@ func (b *binder) installClasslessStorageAPIs(g *jsvm.Object) {
 	g.Set("structuredClone", func(call jsvm.FunctionCall) jsvm.Value { return call.Argument(0) })
 	g.Set("btoa", func(call jsvm.FunctionCall) jsvm.Value {
 		// btoa encodes a binary string (each char a byte) to base64.
-		in := call.Argument(0).String()
+		// Each character is one byte; a character above U+00FF is an error.
+		in := []rune(call.Argument(0).String())
 		buf := make([]byte, len(in))
-		for i := 0; i < len(in); i++ {
-			buf[i] = in[i]
+		for i, c := range in {
+			if c > 0xFF {
+				panic(b.vm.NewTypeError("btoa: character out of range"))
+			}
+			buf[i] = byte(c)
 		}
 		return b.vm.ToValue(base64.StdEncoding.EncodeToString(buf))
 	})
@@ -345,11 +363,11 @@ func (b *binder) installClasslessStorageAPIs(g *jsvm.Object) {
 			}
 		}
 		// atob returns a binary string: each byte becomes one char.
-		var sb strings.Builder
-		for _, c := range dec {
-			sb.WriteByte(c)
+		out := make([]rune, len(dec))
+		for i, c := range dec {
+			out[i] = rune(c)
 		}
-		return b.vm.ToValue(sb.String())
+		return b.vm.ToValue(string(out))
 	})
 }
 
@@ -710,4 +728,27 @@ func mergeCookie(existing, assignment string) string {
 		return pair
 	}
 	return existing + "; " + pair
+}
+
+// cssEscapeIdent serializes s as a CSS identifier (CSSOM §2.1).
+func cssEscapeIdent(s string) string {
+	var sb strings.Builder
+	rs := []rune(s)
+	for i, c := range rs {
+		digit := c >= '0' && c <= '9'
+		switch {
+		case c == 0:
+			sb.WriteRune(0xFFFD)
+		case c < 0x20 || c == 0x7F, digit && (i == 0 || i == 1 && rs[0] == '-'):
+			fmt.Fprintf(&sb, "\\%x ", c)
+		case c == '-' && i == 0 && len(rs) == 1:
+			sb.WriteString("\\-")
+		case c >= 0x80 || c == '-' || c == '_' || digit || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			sb.WriteRune(c)
+		default:
+			sb.WriteByte('\\')
+			sb.WriteRune(c)
+		}
+	}
+	return sb.String()
 }
