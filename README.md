@@ -405,7 +405,7 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   `EnableDoneSignal` and a large enough `JSTimeout`) or `JSTimeout` elapses
   either way — never open-ended. Confirmed needed directly by
   go-wasmcontainers after M2 shipped: their containers stream stdout/
-  stderr/exit-status/GPU-frame messages continuously, which M2's own
+  stderr/exit-status messages continuously, which M2's own
   synchronous-reply `postMessage` round trip alone cannot surface.
 - **`WorkerGlobalScope.importScripts()`** (2026-11-05, engine#342 follow-up):
   every url is resolved/validated first (a bad one throws `SyntaxError`
@@ -432,107 +432,6 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   inside a Worker also benefits from the relative-URL base fix above: a
   worker's own `fetch('./sibling.json')` resolves against the WORKER's own
   script location, not the creating document's.
-- **Hex literals survive their own trailing hex digits; `forceFallback-
-  Adapter` resolves null** (two fixes, 2026-11-08, round 31,
-  go-wasmcontainers report): reported from their real CI lane (GitHub's
-  macOS runner) after v0.45.8. `litMSL` stripped a numeric literal's own
-  type suffix with `TrimRight(text, "iuhfIUHF")` — a whole cutset,
-  repeatedly removed, not one character; a hex literal's digits run
-  through a-f/A-F, overlapping that cutset, so `0xFFFFFFFFu` lost its
-  real `u` suffix correctly then kept eating every trailing `F` hex
-  digit too, down to bare `0x`, which `strconv` refused outright. Fixed
-  with a `stripOneSuffix` that removes exactly one trailing occurrence of
-  the ONE suffix letter each numeric kind could ever have — an integer
-  branch never strips `f`/`F`, since a hex integer literal has no float
-  suffix at all. Separately, `requestAdapter({forceFallbackAdapter:
-  true})` ignored its own argument, handing back the real hardware
-  adapter; it now always resolves `null` (this binding has no software
-  adapter, and WebGPU §4.4.1 never allows hardware as a substitute).
-- **A shader-creation error now surfaces at `createShaderModule`, not
-  later** (fix, 2026-11-08, round 30, go-wasmcontainers report): reported
-  on batch-shaders, their last red container case — a module using the
-  reserved word `meta` as an identifier is genuinely invalid WGSL by
-  spec, which every real engine refuses right at `createShaderModule`
-  (captured by an open error scope, reported by `getCompilationInfo()`
-  with its real line/column), not only once a pipeline first tries to
-  use it. Two questions kept separate: go-gfx/wgsl's own `Validate` (is
-  this real WGSL at all) runs independently of `wgslmsl.Translate` (can
-  THIS translator's own backend run it) — a construct this translator
-  doesn't support yet but is genuinely valid WGSL (a switch statement, a
-  pointer parameter) stays exactly as before, never reported as a
-  shader-creation error, since a real browser would compile it fine.
-- **`arrayLength(&resource)`** (fix, 2026-11-08, round 29,
-  go-wasmcontainers report): reported after v0.45.6 cleared the entire
-  ONNX lane (123/123) — their batch/batch-grant kernel's own
-  `if (id.x < arrayLength(&out)) { ... }`, the ONLY use of `&` in it
-  (confirmed by reading their real source, not guessed — no atomics, no
-  `ptr<function, T>` parameters). `callExpr` now recognizes
-  `arrayLength(&X)` for a tracked runtime-sized storage resource and
-  emits its already-computed bounds-check element count directly — the
-  same one `indexExpr`'s own clamp reads, correctly the bound sub-range's
-  count. General `&`/pointer support stays out of scope until a real
-  kernel needs it.
-- **A `continue` inside `for`/`loop` skipped the update/continuing block,
-  hanging the kernel** (fix, 2026-11-08, round 28, go-wasmcontainers
-  report): reported after v0.45.5 (57 → 100 of 123 ONNX cases) — every
-  remaining failure was a padded conv/pool/mnist-12 case hitting their
-  host's own loop-budget guard. `for`'s own lowering ran `update` AFTER
-  the body, so a bare MSL `continue` (jumping straight back to the
-  `while(true)` wrapper) skipped it outright — the loop variable never
-  advanced, an infinite loop the instant that branch fired. Tried
-  goto+labels first, confirmed wrong directly: Metal's own compiler
-  refuses labeled statements outright. Fixed with `do { } while (false)` +
-  a per-loop flag instead: `continue` becomes a bare `break` (exits only
-  the wrapper, falls through to update); a real `break` sets the flag
-  first, so the line after the wrapper also breaks the real, outer loop —
-  without it, every `break` would silently become a continue. `loop {
-  continuing { } }` had the identical shape and got the identical fix.
-- **`bitcast<T>(e)` reinterprets bits, and a helper function may touch a
-  resource directly** (two fixes, 2026-11-08, round 27, go-wasmcontainers
-  report): reported on their v0.45.4 retest (26 → 57 of 123 ONNX cases).
-  `bitcast<f32>(1u)` was translated as a numeric conversion (`float(x)`,
-  giving `1.0`) instead of a bit reinterpretation (WGSL §17.2: the float
-  whose bits equal 1, a tiny subnormal) — their Gemm/MatMul kernels decode
-  an f32 alpha stored as raw bits in a u32 uniform this way, so every
-  result came back ~1e9 too large. Fixed with Metal's own `as_type<T>(e)`,
-  one emission covering scalar and same-arity vector bitcasts alike. A
-  helper that directly touches a resource (round 26's own stated, bounded
-  scope gap) is now threaded through as an extra MSL parameter — its own
-  direct touches UNION every function it calls already needs, computed
-  callee-before-caller — at both its own signature and every call site
-  that reaches it, however many levels away.
-- **wgslmsl translates calls to WGSL helper functions** (fix, 2026-11-08,
-  round 26, go-wasmcontainers report, engine#391 follow-up): reported on
-  97 of their 123 ONNX cases — their nn kernels call small WGSL helpers for
-  index math and activation, and `Translate` refused any entry point
-  reaching more than its own body. Every function the entry point
-  transitively calls is now emitted as a real MSL function, callee-before-
-  caller order (found along the way: go-gfx/wgsl's own `FuncObj.Calls`/
-  `.Globals` are not populated outside an entry point — its own newer `msl`
-  package hits the identical gap and writes its own AST walker instead of
-  trusting the field; wgslmsl now does the same). Scoped to pure value
-  functions: a helper touching a `<storage>`/`<uniform>` resource directly
-  is rejected, clear and named — resources are wired to the entry kernel's
-  own buffer parameters and nowhere else. Considered and rejected:
-  delegating to go-gfx/wgsl's own new `msl` package for WGSL-exact
-  arithmetic semantics — real advantage, but splits helper-function math
-  from entry-body math onto two correctness bars for no reported need.
-- **`createBindGroup` accepts a GPUBufferBinding sub-range, not only the
-  whole buffer** (fix, 2026-11-08, round 25, go-wasmcontainers report):
-  reported after v0.45.2 fixed their GPU hang — `createBindGroup: a
-  GPUBufferBinding size other than the whole buffer is not supported`,
-  blocking several of their batch/ONNX cases, all of which pack several
-  logical buffers into one real allocation and bind each as its own
-  sub-range. Two independent gaps, both confirmed needed by sabotaging
-  each in isolation: go-macos/metal's own `Encoder.Buffer` always bound at
-  offset 0 (fixed upstream, new `Encoder.BufferAt`, v0.7.0), and the
-  bounds-check sizes buffer (wgslmsl's own per-binding array-length
-  mechanism, since Metal performs no bounds checking of its own) was
-  computed from the bound buffer's WHOLE size, not this binding's own
-  sub-range. Fixed via a new `gpuBoundBuffer{buf, offset, size}`, validated
-  against WebGPU §8.2.1/§4.2.1 (resides inside the buffer,
-  `minStorageBufferOffsetAlignment`, size a multiple of 4) using the limits
-  this binding already advertises.
 - **`Worker.postMessage` is genuinely asynchronous now, not a blocking round
   trip** (fix, 2026-11-08, round 24, engine#388, M2/M3 follow-up): diagnosed
   jointly with go-wasmcontainers via a `SIGQUIT` goroutine dump on their own
@@ -541,8 +440,8 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   deliberate M2 trade-off ("a deterministic, testable round trip"), and a
   real deviation from the spec (`postMessage` must be async: HTML §9.4.3).
   For a container whose entire life runs inside handling its first message,
-  "wait until handled" became "wait until the container exits" — and a GPU
-  call needing the sender's OWN event loop to run again (to resolve a
+  "wait until handled" became "wait until the container exits" — and
+  anything needing the sender's OWN event loop to run again (to resolve a
   promise, then `Atomics.notify` the waiting container) could never get it.
   A narrower fix (keep blocking, but also drain the sender's own timers
   while it waits) was tried and rejected: confirmed by a direct test that it
@@ -567,8 +466,8 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   one indefinitely** (fix, 2026-11-08, round 23, engine#342 fallout): found
   while investigating a new go-wasmcontainers hang on v0.45.0, via a minimal
   `GOOS=js` program whose background goroutine keeps re-arming its own
-  `time.Timer` — exactly `go-gfx/webgpu`'s own `kickLoop` shape, which exists
-  so Go's "all goroutines asleep" deadlock detector doesn't fire while a
+  `time.Timer` — a keep-alive loop shape, which exists so
+  Go's "all goroutines asleep" deadlock detector doesn't fire while a
   sibling goroutine awaits a promise. `drainTimers`' own "ascending delay,
   ties FIFO" selection compared each due job's raw, static delay; a job that
   keeps re-queueing a fresh copy of itself never grows that field, so it
@@ -589,9 +488,9 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   fallout): round 21's fix got go-wasmcontainers their first fully green
   container case — the whole chain running end to end, a guest starting,
   making its WASI calls, and exiting with its real code. The other five
-  cases stop earlier, in their GPU host: `go-gfx/webgpu`'s own
-  `record_js.go` loads its replay script inside a Worker as `new
-  Blob([source], {type: "text/javascript"})` -> `URL.createObjectURL(blob)`
+  cases stop earlier: their host loads its replay script inside a Worker
+  as `new Blob([source], {type: "text/javascript"})` ->
+  `URL.createObjectURL(blob)`
   -> `importScripts(thatBlobURL)` -> `URL.revokeObjectURL(url)`, and none
   of `Blob`/`createObjectURL`/a `blob:`-aware `importScripts` existed in
   this engine at all. Scope, confirmed by their own report: a `Blob` built
@@ -737,13 +636,13 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   both succeed independently.
 - **THE actual cause, independently confirmed against go-wasmcontainers'
   own exact reproduction** (fix, 2026-11-08, round 15): rounds 12-14
-  (below) were all real, independently-justified fixes, but none was
-  the crash — go-wasmcontainers eventually bisected it themselves to a
-  GPU-free, ~20-line repro and shared it, pointing at nested JS→wasm
+  (round 13 is below) were all real, independently-justified fixes, but
+  none was the crash — go-wasmcontainers eventually bisected it
+  themselves to a ~20-line repro and shared it, pointing at nested JS→wasm
   reentry. Confirmed directly (not just by reasoning): copied their own
   probe program and ran it against a locally-patched copy of this
-  engine — crashed under the current code, passed cleanly (20/20 rounds,
-  including real WebGPU calls) once `js/wasm.go`'s wazero
+  engine — crashed under the current code, passed cleanly (20/20
+  rounds) once `js/wasm.go`'s wazero
   `RuntimeConfig` was switched from the default `NewRuntimeConfig()` to
   `NewRuntimeConfigInterpreter()`. Root cause, found in wazero's own
   documentation: its default "Compiler" engine (active on amd64/arm64,
@@ -774,55 +673,20 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   caller's own `ctx.Err()` stayed nil throughout despite scripts being
   interrupted — resolved by raising `Engine.MaxJSHeapBytes` on the
   caller's side for workloads this heavy, not a code change here.
-- **A real device-leak fix, independently real but not THE crash either**
-  (fix, 2026-11-08, round 14): round 13's fix below was
-  also real, but go-wasmcontainers' own retest proved it wasn't their
-  crash either — same signatures, deterministic 6/6, and happening 8-12s
-  into the render, well before any `Session.Close`. `destroy()`
-  (`js/webgpu.go`) only resolved the JS-visible `lost` promise; it never
-  called `.Close()` on the underlying `*metal.Device`. Their own workload
-  loads ~123 ONNX models, each into its own fresh device, explicitly
-  "destroying" it between models — since `destroy()` did nothing
-  natively, all 123 stayed alive, crashing deep inside Apple's own
-  Metal/Foundation frameworks once some OS-level resource ceiling was
-  crossed. Live lldb debugging was attempted first but is fundamentally
-  stuck in this sandboxed environment (every `task_for_pid`-requiring
-  tool hangs at 0% CPU); found by direct code reading instead, armed with
-  the corrected "mid-render, not teardown" fact. Verified both directions
-  via a test that cannot safely reproduce the real exhaustion itself (that
-  would crash the test binary) but proves the mechanism: after `destroy()`,
-  a subsequent `createBuffer()` must come back as a captured
-  `GPUOutOfMemoryError` through the existing error-scope path, proving the
-  native device genuinely closed.
-- **A real worker-GPU-teardown race, independently fixed but not THE
-  crash** (fix, 2026-11-08, round 13): round 12's go-macos/metal bump was
-  real but go-wasmcontainers' own retest proved it did not fix their
-  crash — it made it deterministic (6/6). The actual bug found this
+- **A real worker-teardown race, independently fixed but not THE
+  crash** (fix, 2026-11-08, round 13): go-wasmcontainers' own retest
+  after round 12 proved their crash was not fixed — it had become
+  deterministic (6/6). The actual bug found this
   round: `js/worker.go`'s `stopWorkers` (called from `Session.Close`)
-  signalled a worker to stop and IMMEDIATELY released its GPU devices on
+  signalled a worker to stop and IMMEDIATELY cleaned up what it owned on
   the MAIN goroutine, with no wait for the worker's own goroutine (the
   only one allowed to touch its binder, per `jsWorker`'s own struct doc
-  comment) to actually stop touching them — a worker whose own
-  autonomously-scheduled timer callback was mid-flight inside a real,
-  blocking Metal dispatch never even observed the stop signal, so
-  `Close()` freed objects the worker was still using: a genuine
-  concurrent use-after-free on native memory, invisible to `-race`.
+  comment) to actually stop touching it — a worker whose own
+  autonomously-scheduled timer callback was mid-flight inside a long,
+  blocking call never even observed the stop signal, so
+  `Close()` released state the worker was still using.
   `stopWorkers` now waits (bounded by the render's own deadman) for the
-  worker to genuinely finish before touching anything it owns. Verified
-  both directions: with the fix defeated, `Close()` returned in
-  microseconds regardless of an in-flight ~600ms dispatch; with it in
-  place, `Close()` correctly waited for the dispatch to finish.
-- **go-macos/metal bumped to v0.6.1** (dependency, 2026-11-08, round 12):
-  closes an `objc.AutoreleasePool` gap in 8 functions
-  (`Default`/`Device.Close`/`Device.Compile`/`Library.Close`/
-  `Library.Pipeline`/`Pipeline.Close`/`Device.NewBuffer`/`Buffer.Close`)
-  matching the exact signature of a native SIGSEGV go-wasmcontainers
-  reported from concurrent per-Worker WebGPU calls — a goroutine migrating
-  OS threads mid-Objective-C-call, the same documented bug class the
-  SAME file's own `submit`/`Wait` already guard against. Not reproduced
-  locally despite a dedicated 96,000-op concurrent stress test (consistent
-  with the race being machine-dependent); the gap itself was real and is
-  now closed at the library layer. See go-macos/metal#17.
+  worker to genuinely finish before touching anything it owns.
 - **`Options.MaxRequests`/`Engine.MaxRequests`** (feature, 2026-11-08,
   round 11): go-wasmcontainers' own real workload fetches on the order of
   123 ONNX models plus their inputs/outputs per render — several hundred
@@ -841,49 +705,6 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   zero 429s observed on any of them at either cap value. `Retry-After`
   parsing (`images.go`) also now honours the RFC 9110 §10.2.3 HTTP-date
   form, not just delay-seconds.
-- **WebGPU error scopes now actually CAPTURE errors** (fix, 2026-11-08,
-  round 10): round 9's `pushErrorScope`/`popErrorScope` only got the
-  push/pop balance right — every GPU error still threw synchronously,
-  which go-wasmcontainers caught immediately: per WebGPU's own error
-  model (§22), `create*`/`submit`/`dispatch` NEVER throw for a GPU
-  content-validation failure (bad WGSL, a dispatch missing a bind group,
-  an out-of-range `writeBuffer`) — the error is captured by the innermost
-  open scope matching its class, or fires `"uncapturederror"` with none
-  open, and the call itself still returns. A real, WebIDL-aware
-  distinction is kept throughout: an actual argument-shape problem
-  (missing descriptor, wrong type) still throws a synchronous `TypeError`
-  regardless of any open scope — only GPU content validation is captured.
-  `GPUValidationError`/`GPUOutOfMemoryError` objects are real, with their
-  own `.constructor.name`, matching exactly what go-gfx/webgpu reads off
-  a popped error. `createComputePipelineAsync` deliberately bypasses
-  scopes entirely and rejects its own promise directly on a compile
-  failure — a documented special case in spec, not an oversight.
-- **WebGPU: feature/limit iterables, error scopes, explicit bind group
-  layouts, `copyBufferToBuffer`** (feature, 2026-11-07, round 9): with
-  Go's `net/http` fetch working (round 8), the next stop was WebGPU
-  itself — go-gfx/webgpu panics reading `adapter.features`/
-  `device.features` with `.values()` (`GPUSupportedFeatures` is
-  `setlike<DOMString>`: `has`/`size`/`values`/`keys`/`entries`/`forEach`/
-  `Symbol.iterator`, and only the first two existed). A follow-up
-  measurement, each item checked independently, narrowed the remaining
-  gaps to exactly four: the features iterable, `device.pushErrorScope`/
-  `popErrorScope` (push/pop balance was real and spec-correct from the
-  start; actually CAPTURING an error instead of still throwing past the
-  scope took one more day — see round 10 below, which go-wasmcontainers'
-  own report caught immediately), the `GPUShaderStage` namespace (never installed, unlike its
-  `GPUBufferUsage`/`GPUMapMode` siblings), and `device.createBindGroupLayout`
-  (which also blocked `createPipelineLayout`/`createComputePipelineAsync`/
-  the mapAsync-readback item behind it). Explicit (non-`"auto"`) pipeline
-  layouts are now supported — confirmed needed because go-wasmcontainers'
-  own batch compute path binds a loop-budget group next to the guest's
-  own groups, which a single pipeline's inferred `"auto"` layout cannot
-  express. `GPUCommandEncoder.copyBufferToBuffer` is new too, with a real
-  correctness subtlety worth citing: executing it as a plain Go `copy()`
-  the instant it is RECORDED (rather than in the order commands actually
-  run on the GPU) could read stale, pre-dispatch bytes, since Metal's own
-  command buffer only executes once a `dev.Run` closure returns — fixed
-  by flushing (and blocking on) every pending dispatch before each copy,
-  rather than batching an entire submission into one `dev.Run` call.
 - **`Headers.entries()`/`.keys()`/`.values()`, and `AbortController`**
   (feature, 2026-11-07, round 8): with Go actually running inside both
   workers (round 7), the next stop was its first `net/http` fetch —
@@ -1063,98 +884,6 @@ PNGs, measured vs headless Chrome) is in [`FIDELITY.md`](FIDELITY.md) and
   would exceed it throws `QuotaExceededError` with no partial change.
   `createSyncAccessHandle` takes a real exclusive lock per file
   (`NoModificationAllowedError` on a second concurrent open).
-- **`wgslmsl`: a pure-Go WGSL→MSL compute-shader translator** (2026-11-05,
-  engine#345, package `wgslmsl`): the first piece of WebGPU compute support
-  (M5). Parses and type-checks with `go-gfx/wgsl` (a pure-Go, CTS-conformant
-  WGSL frontend), then emits Metal Shading Language for a module's one
-  `@compute` entry point — no Rust toolchain, no vendored binary blob (an
-  earlier spike proved compiling `naga` to `wasm32-unknown-unknown` and
-  running it through this engine's own WebAssembly support also works end
-  to end, verified bit-for-bit against real Metal, but was superseded by
-  this pure-Go path once go-gfx/wgsl turned out to need only a backend).
-  Every array index is clamped against its real bound buffer's element
-  count — Metal performs no bounds checking of its own, so this is a real
-  security boundary: a page's own untrusted WGSL cannot read or write
-  adjacent GPU memory through an out-of-range index, proven on real
-  hardware by `TestOutOfBoundsIndexIsClamped`. Scoped deliberately to the
-  realistic compute-kernel subset: one entry point reaching one function
-  (no helper calls yet), `storage` resource arrays of scalar/vector element
-  type, plus (2026-11-07) a bare `<uniform>` scalar/vector and a storage
-  `atomic<u32>`/`atomic<i32>` with the ten common atomic built-ins (no
-  textures/samplers/matrices/structs yet), the common control-flow
-  statements and a fixed allow-list of built-in math functions — every
-  construct outside that scope is a clear, named error, never a silent
-  gap. Not yet wired to `navigator.gpu` (next in M5).
-- **`navigator.gpu`/`GPUAdapter`/`GPUDevice`/`GPUBuffer`** (2026-11-05,
-  engine#345): WebGPU compute via `go-macos/metal` (pure Go, no cgo,
-  cross-builds and cross-runs on every architecture this repo already
-  targets, reporting no usable adapter anywhere but darwin). Off by default
-  (`Engine.EnableWebGPU`) — same opt-in convention as `OPFSRoot`/
-  `ForceCrossOriginIsolated`: a page getting compute access to the host's
-  real GPU the instant it renders is a comparable capability grant to real
-  disk access, so it is not on by default like a real browser. When on,
-  `requestAdapter()` genuinely never rejects (resolves `null` with no
-  usable GPU, matching spec); `GPUBuffer`'s `mapAsync`/`getMappedRange`
-  return a real, zero-copy view over the buffer's own unified memory, and
-  `unmap`/`destroy` detach every such view, per spec. `GPUSupportedLimits`
-  reports the spec's own documented default values (not yet queried from
-  real hardware per-limit capability — stated honestly, not overclaimed).
-  Shader modules and the rest of the compute pipeline (bind groups, command
-  encoding, `queue.submit()`) follow below — M5 is now complete.
-- **`GPUShaderModule`/`GPUComputePipeline`/`GPUBindGroup`/`GPUCommandEncoder`/
-  `queue.submit()`** (2026-11-05, engine#345): the rest of the compute
-  pipeline, closing out M5. `createShaderModule` translates via `wgslmsl`
-  eagerly but never throws — a bad shader still gets a usable module object,
-  matching spec; the error surfaces from `getCompilationInfo()` or a clear
-  throw from `createComputePipeline`. `layout: "auto"` was the only
-  supported form at first — `wgslmsl` already infers the real binding
-  layout from the shader source itself — until round 9 (below) added
-  explicit `createBindGroupLayout`/`createPipelineLayout`. A stated gap
-  inherited from `go-macos/metal`, not from this binding's own
-  choices: `Dispatch` picks its own threadgroup shape from the hardware,
-  with no way to force it to match a shader's declared `@workgroup_size`,
-  so `local_invocation_id`/`workgroup_id` may not reflect the intended
-  grouping — harmless for the common case (a kernel keyed purely off
-  `global_invocation_id`), stated rather than silently risked otherwise.
-  `TestComputePipelineEndToEnd` is the roadmap's own final verification: a
-  real compute shader created, compiled, bound and dispatched entirely
-  through the public `navigator.gpu`-shaped API, output checked bit-for-bit
-  against real Metal hardware.
-- **`wgslmsl`: uniform buffers and storage `atomic<u32>`/`atomic<i32>`**
-  (2026-11-07, engine#345 follow-up): go-wasmcontainers' own second
-  confirmed need — every looping kernel in their batch path rewrites each
-  loop to count against a `var<uniform> budget: u32` and sets a
-  `var<storage, read_write> flag: atomic<u32>` via `atomicStore` before
-  breaking. `atomicLoad`/`Store`/`Add`/`Sub`/`Max`/`Min`/`And`/`Or`/`Xor`/
-  `Exchange` map 1:1 to `metal_atomic`'s own `atomic_*_explicit` functions
-  (confirmed by compiling each against the real Metal compiler before this
-  shipped, not assumed from documentation — Apple's own spec PDF exceeded
-  the fetch tool's size limit). Confirmed directly, not just reasoned
-  about: `layout: "auto"` already handles a kernel using `@group(0)` and
-  an explicit `@group(3)` together correctly, with no changes needed.
-  Still blocked, and stated: `var<workgroup>`/`workgroupBarrier()`/an
-  exact `@workgroup_size`-matching dispatch (needed by their LLM kernels)
-  — `go-macos/metal` v0.6.0 still has no way to pin an explicit
-  threadgroup shape for `Dispatch`.
-- **`GPUTexture`/`GPUTextureView`/`GPURenderPipeline`/`GPURenderPassEncoder`,
-  `queue.writeTexture`, `copyTextureToBuffer`** (2026-11-23, engine#415, PR
-  #447): WebGPU textures and render pipelines (M7), the render-pipeline
-  counterpart to M5's compute-only path. `wgslmsl.TranslateRender`
-  (`wgslmsl/render.go`) translates `@vertex`/`@fragment` WGSL entry points to
-  MSL, with every `@location` input or varying grouped into its own
-  synthesized `[[stage_in]]` struct per stage — a bare `[[attribute(N)]]`/
-  `[[user(locnN)]]` parameter compiles under Metal but is either rejected
-  outright or silently never populated, confirmed against a real render +
-  pixel-readback test, not just a compile check. `go-macos/metal` bumped to
-  v0.8.0 for the render-pass/texture primitives this needs (`Device.NewTexture`,
-  `Library.RenderPipeline`, `Device.RunRender`, `RenderEncoder`). 14 new
-  end-to-end tests against real Metal hardware, plus a follow-up round fixing
-  8 reviewer-found bugs (an unguarded panic on bad input, render-pass
-  lifecycle not enforced, unsupported render options silently ignored, among
-  others), each with its own regression test, no skips. **M7 is now
-  complete**: still off by default (`Engine.EnableWebGPU`), no Rust toolchain
-  or vendored binary blob anywhere in the path. See
-  [`FIDELITY.md`](FIDELITY.md) for the full account.
 
 **Honest limits (not overclaimed)**
 

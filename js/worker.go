@@ -180,15 +180,6 @@ func (w *jsWorker) installWorkerGlobals() {
 		wb.installSharedArrayBuffer(g)
 		wb.installAtomics(g)
 	}
-	// navigator.gpu + GPUBufferUsage/GPUMapMode/GPUShaderStage (WebGPU,
-	// Exposed=(Window, Worker)): same opt-in gate as the main document's
-	// own install().
-	if wb.opt.EnableWebGPU {
-		g.Set("GPUShaderStage", wb.newGPUShaderStage())
-		g.Set("GPUBufferUsage", wb.newGPUBufferUsage())
-		g.Set("GPUMapMode", wb.newGPUMapMode())
-		g.Set("GPUTextureUsage", wb.newGPUTextureUsage())
-	}
 	// Nested Worker (HTML Standard §10.2.6 permits it; confirmed needed
 	// directly by go-wasmcontainers: their own engine spawns workers from
 	// within a worker). newWorker has no hidden assumption that it is only
@@ -617,26 +608,18 @@ func (b *binder) drainWorkerInboxes() {
 // real fix needed once nested Worker (a worker creating its own child
 // workers) became possible: without this, Session.Close's single-level
 // walk would stop only the direct children, leaking every grandchild's own
-// goroutine, GPU device and SharedArrayBuffer registry entries past the
-// session's lifetime.
+// goroutine and SharedArrayBuffer registry entries past the session's
+// lifetime.
 //
 // Waits for w.run to actually RETURN (bounded by the SAME deadman every
-// worker is already bound by) before touching anything w.wb owns — a real,
-// previously-shipped bug, not a hypothetical: closing w.stopCh is only a
-// SIGNAL, observed at the top of w.run's own select loop between units of
-// work; a worker whose top-level script is still inside a long synchronous
-// call (a real-hardware GPU dispatch's own blocking wait, in particular) is
-// not selecting on anything and does not react to it at all. The previous
-// code called w.wb.closeGPUDevices() (releasing live Objective-C Metal
-// objects) immediately after signalling, racing a worker goroutine that
-// might still be mid-flight inside a Metal call on those EXACT objects —
-// jsWorker's own struct doc comment already says "wb touched ONLY by
-// w.run's goroutine", a invariant this exact cleanup code was violating.
-// Confirmed as the real cause of a native SIGSEGV go-wasmcontainers
-// reported and made deterministic (6/6) once their workload's own GPU
-// dispatches ran long enough to reliably land inside this window; an
-// earlier go-macos/metal fix (AutoreleasePool wrapping) addressed a real
-// but DIFFERENT gap and did not touch this one.
+// worker is already bound by) before touching anything w.wb owns: closing
+// w.stopCh is only a SIGNAL, observed at the top of w.run's own select
+// loop between units of work; a worker whose script is still inside a long
+// synchronous call is not selecting on anything and does not react to it
+// at all. Cleaning w.wb up immediately after signalling would race a worker
+// goroutine that might still be using it — jsWorker's own struct doc
+// comment says "wb touched ONLY by w.run's goroutine", the invariant this
+// wait keeps.
 func (b *binder) stopWorkers() {
 	for _, w := range b.workers {
 		w.stop.Do(func() { close(w.stopCh) })
@@ -652,6 +635,5 @@ func (b *binder) stopWorkers() {
 		w.wb.stopWorkers()
 		w.wb.forgetSharedBuffers()
 		w.wb.forgetWasmMemories()
-		w.wb.closeGPUDevices()
 	}
 }

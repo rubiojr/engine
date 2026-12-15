@@ -24,7 +24,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-macos/metal"
 	"github.com/go-webengine/engine/internal/jsvm"
 	"github.com/tetratelabs/wazero"
 
@@ -140,17 +139,6 @@ type Options struct {
 	// defaultMaxOPFSBytes, negative disables the guard. See
 	// engine.Engine.MaxOPFSBytes for the full rationale.
 	MaxOPFSBytes int64
-	// EnableWebGPU installs navigator.gpu (WebGPU compute via go-macos/metal
-	// on darwin; requestAdapter() resolves null elsewhere, per spec, rather
-	// than the property being absent). False (the default) installs nothing
-	// — matching this package's own established convention for every other
-	// capability that grants a page access to a real host resource
-	// (CrossOriginIsolated's SharedArrayBuffer, OPFSRoot's real disk): a
-	// rendered page getting arbitrary compute access to the host's real GPU
-	// is a comparable capability grant, confirmed by the user to need the
-	// same opt-in treatment. See engine.Engine.EnableWebGPU for the full
-	// rationale.
-	EnableWebGPU bool
 }
 
 // DefaultTimeout is the script budget when Options.Timeout is zero.
@@ -474,51 +462,6 @@ type binder struct {
 	// registry/cleanup pair per kind of cross-VM-shareable object. Cleaned
 	// up by forgetWasmMemories (Session.Close/stopWorkers).
 	ownedWasmMemories []*jsvm.Object
-
-	// gpuDevices holds every *metal.Device this binder's own
-	// navigator.gpu.requestAdapter() calls have created (webgpu.go), so
-	// closeGPUDevices (called from Session.Close/stopWorkers) can release
-	// each one when the render/worker ends — a real GPU handle, not a pure
-	// Go allocation, so it must not leak across many renders in a
-	// long-lived host process. Nil for the overwhelming majority of pages
-	// that never touch navigator.gpu.
-	gpuDevices []*metal.Device
-	// gpuBuffers maps each live GPUBuffer wrapper object this binder's own
-	// VM created to its real Go-level state (webgpu.go's gpuBufferState) —
-	// see wrapGPUBuffer's own doc comment for why this is a registry by
-	// object identity rather than state threaded through the JS surface.
-	gpuBuffers map[*jsvm.Object]*gpuBufferState
-	// gpuShaderModules/gpuComputePipelines/gpuBindGroupLayouts/gpuBindGroups/
-	// gpuCommandBuffers are the same by-object-identity registry shape as
-	// gpuBuffers, one per WebGPU object kind webgpu.go's compute pipeline
-	// surface needs to recover real Go-level state from a JS object alone.
-	gpuShaderModules    map[*jsvm.Object]*gpuShaderModuleState
-	gpuComputePipelines map[*jsvm.Object]*gpuComputePipelineState
-	gpuBindGroupLayouts map[*jsvm.Object]*gpuBindGroupLayoutInfo
-	gpuBindGroups       map[*jsvm.Object]*gpuBindGroupInfo
-	gpuCommandBuffers   map[*jsvm.Object]*gpuCommandEncoderState
-	// gpuPipelineLayouts maps a device.createPipelineLayout() object to
-	// its own ordered bindGroupLayouts — see gpuCreatePipelineLayout's own
-	// doc comment (webgpu.go).
-	gpuPipelineLayouts map[*jsvm.Object][]*jsvm.Object
-	// gpuTextures/gpuTextureViews/gpuRenderPipelines are the same
-	// by-object-identity registry shape as gpuBuffers, for engine#415's
-	// render-pipeline surface (webgpu.go): a GPUTextureView shares its
-	// GPUTexture's own gpuTextureState (a view never has independent
-	// state of its own in this binding's restricted, single-mip/
-	// single-layer scope — see gpuTextureCreateView's own doc comment).
-	gpuTextures        map[*jsvm.Object]*gpuTextureState
-	gpuTextureViews    map[*jsvm.Object]*gpuTextureState
-	gpuRenderPipelines map[*jsvm.Object]*gpuRenderPipelineState
-	// gpuErrorScopes is one GPUDevice's own error-scope stack and
-	// "uncapturederror" listener, keyed by the *metal.Device it wraps —
-	// see gpuErrorScopeState/gpuGuard's own doc comments (webgpu.go) for
-	// the full WebGPU error-model rationale.
-	gpuErrorScopes map[*metal.Device]*gpuErrorScopeState
-	// gpuErrorProtos caches each GPU error class's own .prototype (built
-	// once per binder/VM, by class name) — see newGPUError's own doc
-	// comment (webgpu.go).
-	gpuErrorProtos map[string]*jsvm.Object
 
 	// isWorker marks a binder built by newWorkerBinder (worker.go) rather
 	// than the main document's own Begin — the one thing opfs.go needs to

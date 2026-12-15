@@ -101,15 +101,6 @@ func (b *binder) install() {
 		b.installSharedArrayBuffer(g)
 		b.installAtomics(g)
 	}
-	// navigator.gpu + GPUBufferUsage/GPUMapMode/GPUShaderStage (WebGPU): see
-	// Options.EnableWebGPU's own doc comment for why this is opt-in rather
-	// than on by default like a real browser.
-	if b.opt.EnableWebGPU {
-		g.Set("GPUShaderStage", b.newGPUShaderStage())
-		g.Set("GPUBufferUsage", b.newGPUBufferUsage())
-		g.Set("GPUMapMode", b.newGPUMapMode())
-		g.Set("GPUTextureUsage", b.newGPUTextureUsage())
-	}
 	// __webengineDone(value) — opt-in (Options.EnableDoneSignal), installed
 	// as a global only when set, so a caller not using this feature sees no
 	// behaviour change at all (not even an extra global name). Lets a
@@ -447,9 +438,6 @@ func (b *binder) newNavigator() jsvm.Value {
 	// serviceworker.go — unconditionally present, same as Worker, not gated
 	// by a new Options field.
 	o.Set("serviceWorker", b.newServiceWorkerContainer())
-	if b.opt.EnableWebGPU {
-		o.Set("gpu", b.newGPU())
-	}
 	return o
 }
 
