@@ -6,6 +6,7 @@ package css
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,9 +38,13 @@ func TestRuleIndexBucketsBySubjectKey(t *testing.T) {
 	if !reflect.DeepEqual(ix.byTag["div"], []int{2}) {
 		t.Errorf("byTag[div] = %v, want [2]", ix.byTag["div"])
 	}
-	// `*` and `:root` have no key, so they must be tested for every element.
-	if !reflect.DeepEqual(ix.always, []int{3, 4}) {
-		t.Errorf("always = %v, want [3 4] (universal and :root subjects)", ix.always)
+	// `*` has no key, so it must be tested for every element; `:root` only
+	// for the root element.
+	if !reflect.DeepEqual(ix.always, []int{3}) {
+		t.Errorf("always = %v, want [3] (the universal subject)", ix.always)
+	}
+	if !reflect.DeepEqual(ix.root, []int{4}) {
+		t.Errorf("root = %v, want [4] (the :root subject)", ix.root)
 	}
 	if !reflect.DeepEqual(ix.byTag["p"], []int{5}) {
 		t.Errorf("byTag[p] = %v, want [5]: `.card p` keys on its subject p, not its ancestor .card", ix.byTag["p"])
@@ -110,5 +115,70 @@ func TestRuleIndexEmptySelectorAndHostSubjectAreAlways(t *testing.T) {
 	ix.add(9, Selector{parts: []compound{{Part: "x"}}})
 	if !reflect.DeepEqual(ix.always, []int{7, 8, 9}) {
 		t.Errorf("always = %v, want [7 8 9]", ix.always)
+	}
+}
+
+// A rule whose subject is only an attribute selector is a candidate for the
+// elements that have the attribute, one whose subject is :root for the root
+// element, and one whose subject is :hover or its kind for none.
+func TestRuleIndexAttributeRootAndDynamicSubjects(t *testing.T) {
+	rules := indexOf(t, `
+		[hidden] { display: none }
+		[data-x="1"] { color: red }
+		:root { color: white }
+		:hover { color: blue }
+		a:hover { color: blue }
+	`)
+	ix := buildRuleIndex(rules)
+	if len(ix.always) != 0 {
+		t.Errorf("always = %v, want none", ix.always)
+	}
+	root, err := dom.Parse(`<html><body><p hidden></p><i data-x="1"></i><a></a></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(tag string) *dom.Node {
+		var hit *dom.Node
+		var walk func(*dom.Node)
+		walk = func(n *dom.Node) {
+			if n.Type == dom.Element && n.Tag == tag {
+				hit = n
+			}
+			for _, c := range n.Children {
+				walk(c)
+			}
+		}
+		walk(root)
+		if hit == nil {
+			t.Fatalf("no <%s>", tag)
+		}
+		return hit
+	}
+	for tag, want := range map[string][]int{"html": {2}, "p": {0}, "i": {1}, "a": nil, "body": nil} {
+		if got := ix.candidates(find(tag)); !slices.Equal(got, want) {
+			t.Errorf("candidates(<%s>) = %v, want %v", tag, got, want)
+		}
+	}
+}
+
+// The rules of a sheet are parsed once for a medium and again for another.
+func TestParsedSheetIsCachedByMedium(t *testing.T) {
+	src := `p { color: red } @media (min-width: 900px) { p { color: blue } }`
+	narrow, wide := Media{Type: "screen", Width: 400, Scale: 1}, Media{Type: "screen", Width: 1200, Scale: 1}
+	a, b := parsedSheet(src, narrow), parsedSheet(src, narrow)
+	if len(a) == 0 || &a[0] != &b[0] {
+		t.Error("the same sheet and medium were parsed twice")
+	}
+	if !reflect.DeepEqual(a, ParseStylesheetMedia(src, narrow)) {
+		t.Error("cached rules differ from a fresh parse")
+	}
+	if w := parsedSheet(src, wide); len(w) == len(a) {
+		t.Errorf("a wider medium got the narrow one's %d rules", len(a))
+	}
+	for i := range sheetCacheSize + 8 {
+		parsedSheet(fmt.Sprintf("p { top: %dpx }", i), narrow)
+	}
+	if n := len(sheetCache.m); n != sheetCacheSize {
+		t.Errorf("cache holds %d sheets, want %d", n, sheetCacheSize)
 	}
 }

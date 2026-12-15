@@ -86,7 +86,7 @@ func CascadeMediaContainers(root *dom.Node, m Media, externalSheets []string, co
 	// the head), so they take lower precedence at equal specificity.
 	var rules []Rule
 	for _, sheet := range externalSheets {
-		rules = append(rules, ParseStylesheetMedia(sheet, m)...)
+		rules = append(rules, parsedSheet(sheet, m)...)
 	}
 	rules = append(rules, collectAuthorRules(root, m)...)
 	sm := StyleMap{}
@@ -107,6 +107,9 @@ func CascadeMediaContainers(root *dom.Node, m Media, externalSheets []string, co
 	// stays docRules throughout).
 	docRules := rules
 	docIdx := buildRuleIndex(docRules)
+	// The document's ::part() rules, for every shadow tree in it.
+	var docParts []Rule
+	docPartsDone := false
 	var walk func(n *dom.Node, parent Style, containerStack []containerFrame, rules []Rule, idx *ruleIndex, host *dom.Node, depth int)
 	walk = func(n *dom.Node, parent Style, containerStack []containerFrame, rules []Rule, idx *ruleIndex, host *dom.Node, depth int) {
 		if depth > maxTreeDepth {
@@ -183,7 +186,16 @@ func CascadeMediaContainers(root *dom.Node, m Media, externalSheets []string, co
 		// to reach a specific, opted-in element inside n's shadow tree from
 		// outside it. See filterPartSelectors and compound.Part.
 		if n.Shadow != nil {
-			shadowScope := append(append([]Rule{}, shadowRules...), filterPartSelectors(rules)...)
+			var parts []Rule
+			if host == nil {
+				if !docPartsDone {
+					docParts, docPartsDone = filterPartSelectors(docRules), true
+				}
+				parts = docParts
+			} else {
+				parts = filterPartSelectors(rules)
+			}
+			shadowScope := append(append([]Rule{}, shadowRules...), parts...)
 			for _, c := range n.Shadow.Children {
 				walk(c, st, childStack, shadowScope, nil, n, depth+1)
 			}
@@ -640,11 +652,17 @@ func styleMediaApplies(n *dom.Node, m *Media) bool {
 // declarations in exactly the order a linear scan would produce.
 type ruleIndex struct {
 	byID, byClass, byTag map[string][]int
-	always               []int
+	// byAttr holds the rules whose subject has no id, class or tag but does
+	// have an attribute selector, under the name of its first one: every
+	// attribute selector wants the attribute present, so an element without
+	// it cannot match. root holds those whose subject is :root alone.
+	byAttr map[string][]int
+	root   []int
+	always []int
 }
 
 func buildRuleIndex(rules []Rule) *ruleIndex {
-	ix := &ruleIndex{byID: map[string][]int{}, byClass: map[string][]int{}, byTag: map[string][]int{}}
+	ix := &ruleIndex{byID: map[string][]int{}, byClass: map[string][]int{}, byTag: map[string][]int{}, byAttr: map[string][]int{}}
 	for i, r := range rules {
 		for _, sel := range r.Selectors {
 			ix.add(i, sel)
@@ -662,6 +680,9 @@ func (ix *ruleIndex) add(i int, sel Selector) {
 	switch {
 	case subj.Part != "" || subj.Host:
 		ix.always = append(ix.always, i)
+	case subj.Dynamic:
+		// :hover and its kind match nothing in a page nobody touches (see
+		// compound.matchesBase), so the selector is no candidate for anything.
 	case subj.ID != "":
 		ix.byID[subj.ID] = append(ix.byID[subj.ID], i)
 	case len(subj.Classes) > 0:
@@ -669,6 +690,11 @@ func (ix *ruleIndex) add(i int, sel Selector) {
 		ix.byClass[c] = append(ix.byClass[c], i)
 	case subj.Tag != "" && !subj.Univ:
 		ix.byTag[subj.Tag] = append(ix.byTag[subj.Tag], i)
+	case len(subj.Attrs) > 0:
+		a := subj.Attrs[0].Name
+		ix.byAttr[a] = append(ix.byAttr[a], i)
+	case subj.Root:
+		ix.root = append(ix.root, i)
 	default:
 		ix.always = append(ix.always, i)
 	}
@@ -699,6 +725,14 @@ func (ix *ruleIndex) candidates(n *dom.Node) []int {
 		out = append(out, ix.byClass[c]...)
 	}
 	out = append(out, ix.byTag[n.Tag]...)
+	if len(ix.byAttr) > 0 {
+		for name := range n.Attr {
+			out = append(out, ix.byAttr[name]...)
+		}
+	}
+	if len(ix.root) > 0 && elementParent(n) == nil {
+		out = append(out, ix.root...)
+	}
 	sort.Ints(out)
 	w := 0
 	for i, v := range out {
